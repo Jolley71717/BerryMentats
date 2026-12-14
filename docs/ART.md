@@ -32,7 +32,7 @@ Grain: gray specks at 8 to 24% opacity over the lid, from a fixed random seed (7
 ## Sizes
 
 - Thumbnail: 1920 × 1080.
-- Header banner: 1500 × 312 (Nexus's recommended size).
+- Header banner: 1300 × 372 (Nexus's recommended size; its cropper keeps that shape).
 
 ## Shapes (thumbnail, 1920 × 1080)
 
@@ -40,5 +40,5 @@ Grain: gray specks at 8 to 24% opacity over the lid, from a fixed random seed (7
 - Inset seam: a rounded outline from (42, 42) to (1877, 1037), 5 px wide, 18 px radius, like a pressed seam.
 - Flap: a triangle from (70, 70) to (1850, 70) with its point at (960, 520), edged with an 8 px line.
 
-The header banner scales these by about 0.78 (a 20 px rim), with the flap shallower to fit, and the same gap above
+The header banner scales these by about 0.68 (an 18 px rim), with the flap shallower to fit, and the same gap above
 "MENTATS", between it and "For Fallout 4", and below.
