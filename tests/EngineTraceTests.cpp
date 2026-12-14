@@ -82,6 +82,129 @@ TEST("EngineTrace: every probe has a name of its own, and what it patches is des
 	CHECK(Trace::Probes::Find("no such probe") == COUNT);
 }
 
+// Two probes whose patches share an address or overlap would send one place's calls through one stub (or a stub into the
+// middle of another's jump), so their counts could match or one could count the other's calls.
+TEST("EngineTrace: no two probes patch the same bytes, and no probe counts the calls another one patches")
+{
+	struct Bytes
+	{
+		std::string_view name;
+		std::uint64_t    begin = 0, end = 0;  // by RVA, end past the last byte written
+	};
+	std::vector<Bytes> written;
+	for (const auto& p : PROBES) {
+		switch (p.kind) {
+		case Kind::kEntry:
+		case Kind::kWrap:
+			// The jump goes over the first five bytes, and the rest of the moved instructions are never run there again.
+			written.push_back({ p.name, p.rva, std::uint64_t{ p.rva } + p.movedSize });
+			break;
+		case Kind::kCall:
+			written.push_back({ p.name, p.rva, std::uint64_t{ p.rva } + Trace::Stub::JUMP_SIZE });
+			break;
+		case Kind::kSlot:
+			written.push_back({ p.name, p.rva + std::uint64_t{ 8 } * p.at, p.rva + std::uint64_t{ 8 } * p.at + 8 });
+			break;
+		case Kind::kMark:
+			break;
+		}
+	}
+	for (std::size_t a = 0; a < written.size(); ++a) {
+		CHECK(written[a].begin < written[a].end);
+		for (std::size_t b = a + 1; b < written.size(); ++b) {
+			if (written[a].begin < written[b].end && written[b].begin < written[a].end) {
+				Test::Fail(__FILE__, __LINE__, std::format("{} and {} patch the same bytes", written[a].name, written[b].name));
+			}
+		}
+	}
+	// A call or a slot probe goes on to a function. An entry probe of that same function would count each of its calls too.
+	for (const auto& p : PROBES) {
+		if (p.kind != Kind::kCall && p.kind != Kind::kSlot) {
+			continue;
+		}
+		for (const auto& q : PROBES) {
+			if (q.kind == Kind::kEntry && q.rva == p.target) {
+				Test::Fail(__FILE__, __LINE__, std::format("{} goes on to {}'s function, so both count the same calls", p.name, q.name));
+			}
+		}
+	}
+}
+
+TEST("EngineTrace: every probe's stub passes its own number, and two probes' stubs differ only in it")
+{
+	constexpr std::array<std::uint8_t, 5> moved{ 0x48, 0x89, 0x5C, 0x24, 0x08 };
+	constexpr std::uintptr_t              on = 0x1122334455667788, record = 0x0102030405060708, next = 0x7FF612345678;
+	const auto                            number = [](std::uint32_t a_probe) {
+        return std::array<std::uint8_t, 5>{ 0xB9, static_cast<std::uint8_t>(a_probe), static_cast<std::uint8_t>(a_probe >> 8), static_cast<std::uint8_t>(a_probe >> 16),
+            static_cast<std::uint8_t>(a_probe >> 24) };
+	};
+	const auto first = Trace::Stub::Build(0, on, record, moved, next);
+	REQUIRE(first);
+	for (std::uint32_t i = 0; i < Trace::Probes::CAPACITY; ++i) {
+		for (const bool wrap : { false, true }) {
+			const auto code = Trace::Stub::Build(i, on, record, moved, next, {}, wrap);
+			REQUIRE(code);
+			const auto bytes = code->View();
+			const auto at = std::ranges::search(bytes, number(i));
+			REQUIRE(at.size() == 5);
+			if (wrap) {
+				// As it returns, the same number with Stub::EXIT.
+				CHECK(std::ranges::search(bytes, number(i | Trace::Stub::EXIT)).size() == 5);
+				continue;
+			}
+			// Against probe 0's stub: the same bytes but the four of the number.
+			const auto offset = static_cast<std::size_t>(at.begin() - bytes.begin()) + 1;
+			REQUIRE(bytes.size() == first->size);
+			for (std::size_t k = 0; k < bytes.size(); ++k) {
+				if (k < offset || k >= offset + 4) {
+					CHECK(bytes[k] == first->bytes[k]);
+				}
+			}
+		}
+	}
+}
+
+TEST("EngineTrace: every probe number, the table's and the picked ones', counts into a counter of its own")
+{
+	Trace::Recorder r;
+	r.on = 1;
+	for (std::size_t i = 0; i < Trace::Probes::CAPACITY; ++i) {
+		r.Select(i, true);
+	}
+	const auto times = [](std::size_t a_probe) { return a_probe % 7 + 1; };
+	for (std::size_t i = 0; i < Trace::Probes::CAPACITY; ++i) {
+		for (std::size_t n = 0; n < times(i); ++n) {
+			r.Record(i, static_cast<std::uint32_t>(i), 100, i % 2 == 0, 0x14, 0);
+		}
+	}
+	for (std::size_t i = 0; i < Trace::Probes::CAPACITY; ++i) {
+		const auto s = r.Read(i);
+		CHECK(s.calls == times(i));
+		CHECK(s.first == i);
+		CHECK(s.last == i);
+		CHECK((i % 2 == 0 ? s.main : s.other) == times(i));
+	}
+	// The two that matched on a rig run count apart (the game calls both once a frame for the player, as Probes.h says).
+	r.Clear();
+	r.Record(Index("Actor_MoveStep"), 1, 100, false, 0x14, 0);
+	CHECK(r.Read(Index("Actor_MoveStep")).calls == 1);
+	CHECK(r.Read(Index("AIProcess_Update3dModel")).calls == 0);
+}
+
+TEST("EngineTrace: an argument is kept at its own width, so a bool the caller set as one byte reads 0 or 1")
+{
+	using Trace::Probes::As;
+	using Trace::Probes::Value;
+	// AIProcess_Update3dModel's bool as PlayerCharacter::Update passes it (mov r8b,1, the rest of r8 left as it was).
+	CHECK(Value(As::kByte, 0x00007FF6D0498001) == 1);
+	CHECK(Value(As::kWord, 0xDEADBEEF00010014) == 0x14);
+	CHECK(Value(As::kInt, 0xDEADBEEF00010014) == 0x10014);
+	CHECK(Value(As::kPtr, 0xDEADBEEF00010014) == 0x10014);
+	CHECK(PROBES[Index("AIProcess_Update3dModel")].extra.as == As::kByte);
+	CHECK(PROBES[Index("TESQuest_SetStage")].extra.as == As::kWord);
+	CHECK(PROBES[Index("QuestEvent_668260")].extra.as == As::kInt);
+}
+
 TEST("EngineTrace: every probe's ID is spelled out in Trace.cpp as a REL::ID with its +RVA, for the address checks")
 {
 	const auto root = SourceTree::Root();

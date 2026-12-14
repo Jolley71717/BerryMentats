@@ -39,10 +39,28 @@ namespace Trace::Probes
 
 	enum class As : std::uint8_t
 	{
-		kInt,   // its low 32 bits (a stage, a bool)
+		kInt,   // its low 32 bits (an int, a uint)
 		kForm,  // a TESForm*: its form ID (0 for null)
 		kPtr,   // a pointer of another kind: its low 32 bits
+		kByte,  // its low 8 bits (a bool, a char). A caller sets only that byte (mov r8b,1), the rest is whatever was there
+		kWord,  // its low 16 bits (a uint16, as a quest's stage), for the same reason
 	};
+
+	// An argument register's value as a row keeps it, for any kind but kForm (a form ID is read from the game: Trace.cpp).
+	constexpr std::uint32_t Value(As a_as, std::uint64_t a_register)
+	{
+		switch (a_as) {
+		case As::kByte:
+			return static_cast<std::uint8_t>(a_register);
+		case As::kWord:
+			return static_cast<std::uint16_t>(a_register);
+		case As::kInt:
+		case As::kPtr:
+		case As::kForm:
+			break;
+		}
+		return static_cast<std::uint32_t>(a_register);
+	}
 
 	struct Arg
 	{
@@ -80,6 +98,10 @@ namespace Trace::Probes
 	inline constexpr Arg R8_INT{ From::kR8, As::kInt };
 	inline constexpr Arg RCX_PTR{ From::kRcx, As::kPtr };
 	inline constexpr Arg RDX_PTR{ From::kRdx, As::kPtr };
+	inline constexpr Arg RCX_BYTE{ From::kRcx, As::kByte };
+	inline constexpr Arg RDX_BYTE{ From::kRdx, As::kByte };
+	inline constexpr Arg R8_BYTE{ From::kR8, As::kByte };
+	inline constexpr Arg RDX_WORD{ From::kRdx, As::kWord };
 
 	// A probe's moved bytes, padded to MAX_MOVED.
 	constexpr std::array<std::uint8_t, MAX_MOVED> Bytes(std::initializer_list<std::uint8_t> a_bytes)
@@ -134,6 +156,14 @@ namespace Trace::Probes
 	// - Actor_Reset3DRun +CA2550 (2230341): (actor, char, uint, uint): the reset itself; called by Actor_Reset3D
 	//   (+C74369) and by the task queue's unpack (+C4E1A4), so its thread says which path ran. mov [rsp+18h],rbx.
 	// - AIProcess_Update3dModel +D02600 (2231882): (AIProcess*, actor, bool) (Equipment.cpp names it too). mov [rsp+18h],rbp.
+	//   Not only on an equip or a 3D change. PlayerCharacter::Update (+D58F50, ID 2232920, slot 0xCF of PlayerCharacter's
+	//   vtable +256C938) calls it for the player each time it runs (+D5903F, after mov r8b,1, so only r8's low byte is
+	//   the bool). See Actor_MoveStep for why the two count alike.
+	// - The player's frame job +C34FA0 (2228929), run from the job lists (+BD6690, +BD694C) on a job thread, calls
+	//   +C66160 (2229753) for the player, which calls Actor_MoveStep when the time step is over 0, and then calls the
+	//   player's slot 0xCF (call [rax+678h]) unless the camera is the free one. So with only the player about, both
+	//   probes count once a frame on that one thread and their counts match. That is the game, not two probes sharing a
+	//   counter (tests/EngineTraceTests.cpp checks that each probe's place, stub number and counter are its own).
 	// - ReleaseList_4C18D0 +4C18D0 (2200153): (bool): drops a reference on each entry of a global list (stride 0x18) and
 	//   empties it; called first by +BD7240 and by +BD4F15, +BD525E. mov [rsp+18h],rbx.
 	// - TaskQueue_Drain +C45150 (2229181): (queue, float, uint): runs the task queue's messages under its spin lock; called
@@ -150,7 +180,8 @@ namespace Trace::Probes
 	// - Actor_Update: Actor's vtable (+25683B0, ID 1455516) slot 0xCF, +C648A0 (2229751): NPCs' and stand-ins' update
 	//   (PlayerCharacter's vtable has its own, +D58F50). F4Multiplayer's Puppets hooks the same slot when its first
 	//   stand-in is made: either order chains (Trace.cpp, OursAt).
-	// - Actor_MoveStep +C66910 (2229759): (actor, float): the movement step, called from +C66280. mov rax,rsp; push rbp; push rdi.
+	// - Actor_MoveStep +C66910 (2229759): (actor, float): the movement step, called only from +C66280 in +C66160, whose
+	//   callers are +C34FA0 (the player's frame job, above), +DA9FEF and +DB9C42. mov rax,rsp; push rbp; push rdi.
 	// - Actor_ApplyMovementDelta +CAB070 (2230460): slot 0xAD of Actor's and PlayerCharacter's vtables (+2568918, +256CEA0),
 	//   so an entry probe sees both. mov rax,rsp; mov [rax+10h],rbx.
 	// - Actor_SetPosition +C60B50 (2229706): slot 0xCA of both vtables. push rbx; push rsi; sub rsp,28h.
@@ -178,10 +209,10 @@ namespace Trace::Probes
 	//   it queues. So a plan can check none of its work lands inside JobList_MainStep on the main thread
 	//   (`enginetrace between`).
 	inline constexpr std::array PROBES{
-		Entry("Actor_Reset3D", 2229913, 0xC742F0, { 0x48, 0x89, 0x5C, 0x24, 0x08 }, RCX_FORM, RDX_INT, true, true, "an actor's 3D reset asked for (runs it or queues it)"),
-		Entry("Actor_Reset3DRun", 2230341, 0xCA2550, { 0x48, 0x89, 0x5C, 0x24, 0x18 }, RCX_FORM, RDX_INT, true, true, "an actor's 3D reset run (at once or from the task queue)"),
-		Entry("AIProcess_Update3dModel", 2231882, 0xD02600, { 0x48, 0x89, 0x6C, 0x24, 0x18 }, RDX_FORM, R8_INT, true, true, "an actor's 3D model updated by its AI process"),
-		Entry("ReleaseList_4C18D0", 2200153, 0x4C18D0, { 0x48, 0x89, 0x5C, 0x24, 0x18 }, NONE, RCX_INT, false, true, "a global list of references released and emptied"),
+		Entry("Actor_Reset3D", 2229913, 0xC742F0, { 0x48, 0x89, 0x5C, 0x24, 0x08 }, RCX_FORM, RDX_BYTE, true, true, "an actor's 3D reset asked for (runs it or queues it)"),
+		Entry("Actor_Reset3DRun", 2230341, 0xCA2550, { 0x48, 0x89, 0x5C, 0x24, 0x18 }, RCX_FORM, RDX_BYTE, true, true, "an actor's 3D reset run (at once or from the task queue)"),
+		Entry("AIProcess_Update3dModel", 2231882, 0xD02600, { 0x48, 0x89, 0x6C, 0x24, 0x18 }, RDX_FORM, R8_BYTE, true, true, "an actor's 3D model updated by its AI process"),
+		Entry("ReleaseList_4C18D0", 2200153, 0x4C18D0, { 0x48, 0x89, 0x5C, 0x24, 0x18 }, NONE, RCX_BYTE, false, true, "a global list of references released and emptied"),
 		Entry("TaskQueue_Drain", 2229181, 0xC45150, { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08 }, RCX_PTR, NONE, false, true, "the task queue's messages run"),
 		Wrap("JobList_MainStep", 2227616, 0x60, 0xBD6D40, { 0x48, 0x8B, 0xD1, 0x33, 0xC9 }, true, "+BD7240, the frame's job lists run and waited on (extra 0: entered, 1: returned)"),
 		Entry("JobList_Wait", 2268879, 0x16884A0, { 0x48, 0x8B, 0x09, 0x48, 0x85, 0xC9 }, RCX_PTR, NONE, false, false, "a job list waited on"),
@@ -189,11 +220,11 @@ namespace Trace::Probes
 		Entry("Actor_MoveStep", 2229759, 0xC66910, { 0x48, 0x8B, 0xC4, 0x55, 0x57 }, RCX_FORM, NONE, true, false, "an actor's movement step"),
 		Entry("Actor_ApplyMovementDelta", 2230460, 0xCAB070, { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10 }, RCX_FORM, NONE, true, false, "an actor's movement applied"),
 		Entry("Actor_SetPosition", 2229706, 0xC60B50, { 0x40, 0x53, 0x56, 0x48, 0x83, 0xEC, 0x28 }, RCX_FORM, NONE, true, false, "an actor placed"),
-		Entry("Actor_Swim", 2230399, 0xCA5F90, { 0x48, 0x89, 0x5C, 0x24, 0x08 }, RCX_FORM, RDX_INT, true, true, "an actor's swimming set or cleared"),
-		Entry("Actor_Subgraph_CB3560", 2230557, 0xCB3560, { 0x40, 0x55, 0x53, 0x57, 0x48, 0x8D, 0x6C, 0x24, 0xB9 }, RCX_FORM, RDX_INT, true, true, "an actor's graph step"),
-		Entry("Actor_WeaponSubgraph_CB37A0", 2230558, 0xCB37A0, { 0x40, 0x55, 0x53, 0x57, 0x48, 0x8D, 0x6C, 0x24, 0xB9 }, RCX_FORM, RDX_INT, true, true, "an actor's weapon subgraph step"),
-		Entry("TESQuest_SetStage", 2207743, 0x66B550, { 0x48, 0x89, 0x5C, 0x24, 0x10 }, RCX_FORM, RDX_INT, false, true, "a quest's stage set (extra: the stage)"),
-		Entry("TESQuest_SetCompleted", 2207732, 0x66ACE0, { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x30 }, RCX_FORM, RDX_INT, false, true, "a quest's completed flag set or cleared"),
+		Entry("Actor_Swim", 2230399, 0xCA5F90, { 0x48, 0x89, 0x5C, 0x24, 0x08 }, RCX_FORM, RDX_BYTE, true, true, "an actor's swimming set or cleared"),
+		Entry("Actor_Subgraph_CB3560", 2230557, 0xCB3560, { 0x40, 0x55, 0x53, 0x57, 0x48, 0x8D, 0x6C, 0x24, 0xB9 }, RCX_FORM, RDX_BYTE, true, true, "an actor's graph step"),
+		Entry("Actor_WeaponSubgraph_CB37A0", 2230558, 0xCB37A0, { 0x40, 0x55, 0x53, 0x57, 0x48, 0x8D, 0x6C, 0x24, 0xB9 }, RCX_FORM, RDX_BYTE, true, true, "an actor's weapon subgraph step"),
+		Entry("TESQuest_SetStage", 2207743, 0x66B550, { 0x48, 0x89, 0x5C, 0x24, 0x10 }, RCX_FORM, RDX_WORD, false, true, "a quest's stage set (extra: the stage)"),
+		Entry("TESQuest_SetCompleted", 2207732, 0x66ACE0, { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x30 }, RCX_FORM, RDX_BYTE, false, true, "a quest's completed flag set or cleared"),
 		Entry("QuestEvent_668260", 2207701, 0x668260, { 0x48, 0x83, 0xEC, 0x38, 0x89, 0x4C, 0x24, 0x20 }, RDX_PTR, RCX_INT, false, true, "a quest event sent (extra: its kind)"),
 		Entry("Budget_AddObject", 2195107, 0x3903E0, { 0x48, 0x89, 0x5C, 0x24, 0x20 }, RCX_FORM, NONE, false, true, "a workshop budget's object added"),
 		Entry("Budget_RemoveObject", 2195108, 0x3905A0, { 0x48, 0x89, 0x5C, 0x24, 0x20 }, RCX_FORM, NONE, false, true, "a workshop budget's object removed"),
