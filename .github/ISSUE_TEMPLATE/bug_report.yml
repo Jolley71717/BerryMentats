@@ -1,0 +1,68 @@
+name: Bug report
+description: The plugin crashes the game, refuses a probe it should take, or records something wrong
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. One bug per issue, please.
+
+        **Attach the plugin's log.** It is in `Documents\My Games\Fallout4\F4SE`, named after the plugin's DLL
+        (`<plugin>.log`), with the rows file `<plugin>.csv` beside it if you used `dump`. It is plain text: open it
+        in Notepad and read it before you post. Issues stay in the history even after editing. Never attach a
+        `.dmp` file here: it holds your user name.
+  - type: input
+    id: version
+    attributes:
+      label: Plugin version
+      description: The plugin's version (its DLL's file properties, or the release you installed).
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game and F4SE versions
+      description: The plugin is built for Fallout 4 1.11.240 only.
+      placeholder: "Fallout 4 1.11.240, F4SE 0.7.x"
+    validations:
+      required: true
+  - type: textarea
+    id: plugins
+    attributes:
+      label: Other F4SE plugins
+      description: Every DLL in `Data\F4SE\Plugins`. Another plugin's hook on a function the trace probes is the first suspect.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you typed in the console (or set in the ini), in order, and what you did in the game.
+      placeholder: |
+        1. enginetrace on Actor_Reset3D
+        2. Walked into Sanctuary
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What happened, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: The plugin's log
+      description: Drag in the log file itself. Links to download, file-sharing or paste sites won't be opened.
+    validations:
+      required: false
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Personal data
+      options:
+        - label: I read what I attached and removed anything I do not want public.
+          required: true

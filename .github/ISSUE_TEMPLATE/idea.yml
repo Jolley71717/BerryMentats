@@ -1,0 +1,34 @@
+name: Idea
+description: Something you want the plugin to trace, or do differently
+title: "[Idea] "
+labels: ["idea"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas are welcome. Have a look at the README and docs/ENGINE-TRACE.md first: the probes, the command's verbs
+        and the known issues are listed there.
+
+        Please keep Steam names and ids out of the text.
+  - type: textarea
+    id: what
+    attributes:
+      label: What should it do?
+      description: The question you want answered about the game (which function runs, how often, in what order, on which thread), and what you would type in the console to ask it.
+      placeholder: I want to know whether the actor's 3D is rebuilt before or after its equipment changes...
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why?
+      description: What it would help you find or fix, and what you tried instead.
+    validations:
+      required: true
+  - type: textarea
+    id: engine
+    attributes:
+      label: Game functions
+      description: If you know them, the functions to probe as `+RVA` and Address Library ID (game version 1.11.240). Never paste decompiled code.
+    validations:
+      required: false
