@@ -24,7 +24,8 @@ The table's comment gives each one's evidence by +RVA. Any other function can be
 - **wrap**: as an entry, but the stub calls the rest of the function and records again as it returns: a row with
   extra 0 as it is entered and one with extra 1 as it returns, on the same thread. Only for code with no stack
   arguments whose moved instructions don't touch rsp. `JobList_MainStep` is one: +BD7240, wrapped at the 10-byte
-  thunk +BD6D40 that is its only way in (DynamicJobList's handler table, an initialized pointer at +2F31048).
+  thunk +BD6D40 that is its only way in (DynamicJobList's handler table, an initialized pointer at +2F31048). Despite
+  its name it doesn't run on the main thread (["JobList_MainStep's thread"](#joblist_mainsteps-thread)).
 - **call**: one `call rel32` points at a stub instead. That caller only (used where the function itself is too small to
   patch: `Actor_GetLevel` is 16 bytes, so its two calls from the leveled-list code are probed).
 - **slot**: one vtable slot points at a stub. Calls through that class's vtable only (`Actor_Update`: Actor's vtable,
@@ -40,6 +41,47 @@ The table's comment gives each one's evidence by +RVA. Any other function can be
 engine's window-message pumps `Pump_C336B0`, `Pump_C33950`, `Pump_C3A010`, `Pump_C3B030`, `Pump_C42470`, and
 F4Multiplayer's marks `f4mp_frame`, `f4mp_disable`, `f4mp_reset3d_queued` (and `f4mp_drop3d_hold`, `f4mp_drop3d_release`,
 reserved for when it holds 3D drops).
+
+### JobList_MainStep's thread
+
+`JobList_MainStep` (+BD7240, ID 2227626) is the frame's job-list step, not a step of the main thread. A rig run showed
+it: `calls=423904 main=0 threads=1`. The game's code says why:
+
+- +BD44A0 (ID 2227533) starts one thread of its own, named "JobListManager", and makes the frame's job lists.
+  DynamicJobList's handler is the thunk +BD6D40, which jumps to +BD7240.
+- That thread's loop, +BD7430 (ID 2227631, JobListManager::ServingThread), waits to be woken, then starts each job list
+  in turn, waits for it and calls its handler. So +BD7240 runs there, once a frame.
+- Main::OnIdle (+C339D0, ID 2228917) wakes it at +C34035 (through +BD5190, ID 2227537), culls and updates while it
+  runs, and waits for it at +C346BB (through +BD51C0, ID 2227538) before the console's queue and the plugin's frame call.
+
+So the main thread and the step run at the same time, and nothing the main thread does is ever nested in the step.
+`between` takes a span on the thread that ran it (["The command"](#the-command)), so `between JobList_MainStep ...`
+counts spans on the JobListManager thread, and the main thread's rows while a span is open come out as `concurrent`.
+
+`TaskQueue_Drain` follows it there. The step calls +C35690 (ID 2228933), which drains the task queue (+C356BA). OnIdle
+drains it on the main thread itself (+C3488B) only in a frame where it didn't wake the job lists. So in play the
+task queue, and F4SE's tasks after it (below), usually run on the JobListManager thread. The dump's `main=` and
+`other=` for `TaskQueue_Drain` show the split.
+
+### TaskQueue_Drain and F4SE's hook
+
+F4SE hooks +C45150 (ID 2229181) itself, before any plugin loads: its task interface (the tasks other plugins hand F4SE
+to run on the game's thread) writes a 6-byte `FF 25` jump over the function's start, to a function of its own in
+`f4se_1_11_240.dll`. F4SE's public source names the function the game's message-queue task processing and hooks it the
+same way. That hook calls the game's function first, through a trampoline that runs the moved bytes, and then runs
+F4SE's own queued tasks, its permanent ones first, under its own lock. It hands the game's result back unchanged.
+
+So `TaskQueue_Drain` always goes in stacked on F4SE's hook (`list` says `stacked on f4se_1_11_240.dll's hook`), and
+its stub runs before both. Our `E9` takes the first five bytes of F4SE's jump, and the stub records, then jumps where
+F4SE's jump went. Each call then runs in this order:
+
+1. the probe's row (the arguments are the caller's, so the tag is still the queue);
+2. the game's own messages, from F4SE's hook through its trampoline;
+3. F4SE's queued tasks, other plugins' work handed to F4SE among them.
+
+A `TaskQueue_Drain` row marks the start of all three, not of the game's drain alone. An entry probe has no row for the
+return, so nothing in the ring says where the game's part ends and F4SE's begins. The count is the same either way:
+one call of the hook is one call of the game's function.
 
 ### Probes picked by ID
 
@@ -157,7 +199,7 @@ console's own queue (src/plugin/Console.cpp says how the game runs a console lin
 | `enginetrace only <formid>\|players\|all` | actor probes' calls for one actor, for the players (["The players filter"](#the-players-filter)), or everyone's. Probes whose tag is no actor (quests, job lists) and marks are never filtered |
 | `enginetrace ring <probe,...\|all\|default\|none>` | which probes' calls become ring rows (`default`: the table's `ordered` ones). Busy probes (`JobList_Wait`, 39 callers, many a frame; `Actor_Update`; the movement probes) are counted only: named here, they fill the ring in seconds |
 | `enginetrace order <a> <b> [same]` | over the ring: in each frame (with `same`, each frame and actor) where both ran, whether a's first call came before b's: `order a<b groups= held= broke= onlyA= onlyB= firstBroke= dropped= lost= verdict=` |
-| `enginetrace between <span> <probe,...>` | over the ring: the listed probes' rows on the main thread inside each of the span probe's main-thread spans, entered (extra 0) to returned (extra 1): `between span spans= inside= concurrent= split= open= stale= offMain= firstInside= firstProbe= dropped= lost= verdict=`. The span is a wrap probe (`JobList_MainStep`) or `f4mp_frame` |
+| `enginetrace between <span> <probe,...>` | over the ring: the listed probes' rows inside each of the span probe's spans, entered (extra 0) to returned (extra 1), on the thread that ran the span: `between span spans= inside= concurrent= split= open= stale= threads= onMain= firstInside= firstProbe= dropped= lost= verdict=`. The span is a wrap probe (`JobList_MainStep`, on the JobListManager thread) or `f4mp_frame` (on the main thread) |
 
 `verdict` is what a plan asserts:
 - `pass`: there was evidence (`groups` or `spans` above 0) and the ring is whole (`dropped=0 lost=0`).
@@ -169,15 +211,18 @@ console's own queue (src/plugin/Console.cpp says how the game runs a console lin
 Turn recording `off` before asking, so no row is mid-write while the ring is read.
 
 `between`'s other numbers:
-- `concurrent`: listed rows from other threads during a span (not nested in it). The verdict leaves them out: a
-  `pass` says none of the listed rows ran nested inside the step on the main thread, not whether they raced the job
-  threads.
+- `inside`: listed rows on a span's own thread while it was open, so nested in it.
+- `concurrent`: listed rows from other threads while a span was open, by the ring's order (the order the rows were
+  claimed in). The verdict leaves them out. A `pass` says none of the listed rows ran nested inside the span, not that
+  none ran alongside it. For `JobList_MainStep`, whose spans are on the JobListManager thread, F4Multiplayer's
+  main-thread marks are never inside. `concurrent` is the number that says whether they ran while the job lists did.
 - `split`: spans in which `BSGraphics::State::frameCount` ticked. The frame count is not the anchor, so this shows the
   rig where the counter turns against the step.
 - `open`: a span cut off by the ring's start or not yet returned.
-- `stale`: a begin that never returned and isn't the last, as when an exception unwinds out of the function past the
-  stub. Every row after it would look inside, so the verdict is `unproven`.
-- `offMain`: the span probe's rows on other threads. If the step ran there, `spans` stays 0 and the verdict `empty`.
+- `stale`: a begin that never returned and isn't its thread's last, as when an exception unwinds out of the function
+  past the stub. Every row after it on that thread would look inside, so the verdict is `unproven`.
+- `threads`: the threads the span probe's rows came from (1 for both of today's spans).
+- `onMain`: how many of the spans ran on the main thread (all of `f4mp_frame`'s, none of `JobList_MainStep`'s).
 
 The dump's line for a probe:
 
@@ -188,13 +233,16 @@ EngineTrace: Actor_Reset3D on calls=12 main=10 other=2 threads=2 frames=4501-462
 `main` is the game's main thread (the one F4SE loaded the plugin on); `other` is any other (the game's job threads,
 Havok's). `threads` is how many distinct threads called it (`+` past 8).
 `frames` is the first and last drawn frame (`BSGraphics::State::frameCount`) it was called in. While recording, a line
-every 10 s gives each selected probe's calls: `EngineTrace: on at frame N, filter all, calls: Actor_Reset3D=3 ...`.
+every 10 s gives the ring's losses so far and each selected probe's calls:
+`EngineTrace: on at frame N, filter all, dropped=0 lost=0, calls: Actor_Reset3D=3 ...`.
 
 The CSV's columns: `seq,frame,probe,thread,main,tag,extra`. `tag` is the probe's subject (an actor's or a quest's form
 ID, or a pointer's low bits). `extra` is a second number: a quest stage, a bool argument, a wrap's or `f4mp_frame`'s
 0 for begin and 1 for end. A bool or a char argument is read at its own width (its register's low byte), and a stage at
 its 16 bits, because the game's callers set only those bits and leave the rest of the register as it was. To confirm
-the frame grouping `order` uses, look in the CSV: a `JobList_MainStep` pair and the `f4mp_frame` pair of one frame should carry the same frame number, or `split` says how often they don't.
+the frame grouping `order` uses, look in the CSV: a `JobList_MainStep` pair (on the JobListManager thread) and the
+`f4mp_frame` pair (on the main thread) of one frame should carry the same frame number, or `split` says how often they
+don't.
 
 ## The ini
 
@@ -250,12 +298,51 @@ enginetrace dump
 enginetrace order Actor_Reset3D AIProcess_Update3dModel same
   expect the reply:  'groups=[1-9][0-9]* .*dropped=0 lost=0 verdict=pass'
 enginetrace between JobList_MainStep f4mp_disable,f4mp_reset3d_queued
-  expect the reply:  'spans=[1-9][0-9]* .*offMain=0 .*dropped=0 lost=0 verdict=pass'
+  expect the reply:  'spans=[1-9][0-9]* .*dropped=0 lost=0 verdict=pass'
+  read 'concurrent=': F4Multiplayer's marks that ran while the job lists did
 ```
 
 The scene should fit in the ring: at the default probes' rate (a few rows a frame) that is over a minute. `status`
-during the scene shows `dropped=` climbing if not. Every dump line is one regex away: a count of
-`EngineTrace: Pump_C3A010 on calls=0 ` checks that no nested pump ran, and so on.
+during the scene, and the 10-second line, show `dropped=` climbing if not. Every dump line is one regex away: a count
+of `EngineTrace: Pump_C3A010 on calls=0 ` checks that no nested pump ran, and so on.
+
+`enginetrace on all` with the ring left at `default` doesn't fit a long scene. The busiest of the default ring's probes
+were called about 4 million times an hour each on the rig, and over an hour about 12.8 million rows were written over:
+the 262,144-row ring went round about every 75 seconds. Every `order` and `between` over such a ring says `dropped=`
+with that count and `verdict=unproven`, so neither order is proven over the scene. The count is in every place a
+reader looks: `status`, the 10-second line, the dump's first line, and the `order` and `between` replies. For a long
+scene, turn on only the probes it needs, narrow the ring (`enginetrace ring <probe,...>`), or `clear` right before
+the moment that matters and ask soon after it.
+
+## The log at a crash
+
+The plugin's log lines are written through one by one (CommonLibF4's `F4SE::Init` flushes spdlog at every line of the
+log's level), so whatever the plugin wrote survives a crash. But between the 10-second lines, and with recording off,
+it writes nothing, so a crash could come with no line of the plugin's near it.
+
+So the plugin also puts in a vectored exception handler at load, first in line. When the game takes an exception a
+crash ends with (an access violation, an illegal instruction or an `int3`, a divide by zero, heap
+corruption and the like), the handler writes one line to the log before the game's own handlers run, and before a crash
+logger's unless that one put its own vectored handler first in line after this plugin loaded:
+
+```
+[09:05:07.042] [ 812 ] [W] EngineTrace: exception C0000005 at +C45150 in the game's exe, thread 812 (main), frame 4521, recording on, ring rows 1200 dropped 3 (first chance: the game crashes unless a handler takes it)
+```
+
+The place is a +RVA in the game's exe, in the probes' stubs, or in the plugin's DLL, or an address elsewhere. The time
+stamp is laid out as the log's other lines, so a view of the log's last seconds before the crash finds it.
+
+- It is safe in a crashing process. It writes through a handle to the log of its own, opened at load (appends from it
+  and from spdlog don't overwrite each other). It takes no lock (spdlog's may be held by the thread that faulted),
+  allocates nothing and formats with `std::to_chars` into a buffer on the stack. One thread writes at a time, and a
+  fault inside the handler doesn't write again. A stack overflow gets no line: the handler would run on the thread that
+  overflowed, with only the guard page's slack left, and a second overflow there would end the game before a crash
+  logger could write its report.
+- It sees an exception before anyone has handled it, so it can't tell a crash from a fault someone catches (the game's
+  own `__try`, the trace's form ID read). The line says "first chance", and each faulting address gets one line, then
+  past 32 addresses one line a second at most, so a fault the game catches over and over doesn't fill the log.
+- A fast fail (`__fastfail`) ends the process without any exception handler, and so without a line.
+- It isn't the crash flight recorder of the roadmap: it says where and when, not the calls before.
 
 ## How the plugin is built
 
@@ -268,8 +355,8 @@ during the scene shows `dropped=` climbing if not. Every dump line is one regex 
   the game but bytes, so the unit tests build it on Linux too. `src/trace/Names.h` and `Picks.h` (the name tables, the
   local names file, a probe list's words) are game-free headers.
 - `src/plugin/` is the plugin: `Main.cpp` (the F4SE load, the host, the ini, the messaging listener that hands marks to
-  `Trace::OnMessage`, and the frame call), `Console.cpp` (the console command) and `Text.h` (their text handling,
-  covered by the unit tests).
+  `Trace::OnMessage`, the frame call and the exception line), `Console.cpp` (the console command) and `Text.h` (their
+  text handling, covered by the unit tests).
 - The frame call: Main::OnIdle +C339D0 (ID 2228917) runs once a frame on the main thread, and at +C34799 (+0xDC9) calls
   +BB91E0 (ID 4483602) right after the console's queue has run. That call goes through the plugin (its bytes checked
   first): the game's function, then the ini's probes once the data is in, then the trace's 10-second line.

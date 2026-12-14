@@ -42,7 +42,8 @@ by itself: probes go in only when asked.
 - **The log**: F4SE's log folder, `Documents\My Games\Fallout4\F4SE`, a `.log` named as the plugin. While recording, a
   line every 10 seconds gives each probe's calls; `enginetrace dump` writes one line per probe, such as
   `EngineTrace: Actor_Reset3D on calls=12 main=10 other=2 threads=2 frames=4501-4620 filtered=0 ring=12`, and the
-  ordered record's rows to a `.csv` beside the log (`seq,frame,probe,thread,main,tag,extra`).
+  ordered record's rows to a `.csv` beside the log (`seq,frame,probe,thread,main,tag,extra`). When the game takes
+  an exception a crash ends with, the plugin writes a line saying where and when, as the exception is raised.
 
 Other plugins can mark points in their own code in the same record with an F4SE message (F4Multiplayer's frame and its
 teardowns today). docs/ENGINE-TRACE.md has the probes, how a probe runs and why it is safe, every verb, the verdicts a
@@ -56,10 +57,15 @@ test plan asserts, the marks and how the plugin is built.
   no end to check its code against. The built-in table probes the ones read by hand.
 - A picked function's own code is checked for jumps back into its first bytes; another function's jumps into them are
   not (compiled code has no reason to, but hand-written code could).
-- `JobList_MainStep` runs on one of the game's job threads, not the main thread, so `enginetrace between
-  JobList_MainStep ...` finds no spans on the main thread (`spans=0`, `offMain` above 0, verdict `empty`).
-- `enginetrace on all` with the default ring loses rows over a long scene: the busiest ordered probes fill the ring, and
-  `status` shows `dropped=` climbing. Name only the probes a scene needs, or narrow the ring with `enginetrace ring`.
+- `JobList_MainStep` is the frame's job-list step, run on the game's JobListManager thread, not on the main thread.
+  `enginetrace between` takes each span on the thread that ran it, so the main thread's rows during the step are
+  counted as `concurrent`, never `inside`.
+- `enginetrace on all` with the default ring loses rows over a long scene: the busiest ordered probes fill the ring
+  (on the rig, about 12.8 million rows written over in an hour), and every `order` and `between` over it is then
+  `unproven`. `status`, the 10-second line and those replies say how many with `dropped=`. Name only the probes a
+  scene needs, or narrow the ring with `enginetrace ring`.
+- `TaskQueue_Drain` is always stacked on F4SE's own hook there. Its row comes before the game's drain and F4SE's tasks
+  both (docs/ENGINE-TRACE.md says why).
 
 ## Roadmap
 

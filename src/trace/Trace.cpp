@@ -983,7 +983,22 @@ namespace Trace
 				calls += std::format(" {}={}", NameOf(i), recorder.Read(i).calls);
 			}
 		}
-		host->Info(std::format("EngineTrace: on at frame {}, filter {}, calls:{}", Frame32(), recorder.filter.Describe(), calls));
+		// The ring's losses too, so a long scene's log shows them climbing (a busy probe in the ring writes rows over in
+		// seconds, and every `order` and `between` over them is then unproven).
+		const auto ring = recorder.GetRing();
+		host->Info(std::format("EngineTrace: on at frame {}, filter {}, dropped={} lost={}, calls:{}", Frame32(), recorder.filter.Describe(), ring ? ring->Dropped() : 0,
+			ring ? ring->Lost() : 0, calls));
+	}
+
+	CrashFacts Facts() noexcept
+	{
+		const auto ring = recorder.GetRing();
+		return { .recording = recorder.on.load(std::memory_order_relaxed) != 0,
+			.frame = Frame32(),
+			.rows = ring ? ring->Written() : 0,
+			.dropped = ring ? ring->Dropped() : 0,
+			.stubs = memory,
+			.stubsSize = memory != 0 ? MEMORY : 0 };
 	}
 
 	bool WantsPlayers()

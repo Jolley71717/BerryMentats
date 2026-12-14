@@ -1,15 +1,128 @@
 #pragma once
 
 #include <cctype>
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 // The plugin's text handling, game-free so the unit tests cover it: the console line's arguments, a reply cut into
-// console lines, and one value from the plugin's ini.
+// console lines, one value from the plugin's ini, and the line the plugin writes when the game faults.
 namespace Plugin::Text
 {
+	// An exception the game took, as the plugin's exception handler saw it (src/plugin/Main.cpp).
+	struct Fault
+	{
+		enum class Where : std::uint8_t
+		{
+			kGame,       // `at` is an RVA in the game's exe
+			kStubs,      // `at` is an offset in the probes' stubs
+			kPlugin,     // `at` is an RVA in the plugin's DLL
+			kElsewhere,  // `at` is the address: another module's, or memory no module owns
+		};
+
+		std::uint16_t hour = 0, minute = 0, second = 0, millis = 0;  // local time, as the log's own lines have it
+		std::uint32_t thread = 0;
+		bool          main = false;
+		std::uint32_t code = 0;
+		Where         where = Where::kElsewhere;
+		std::uint64_t at = 0;
+		bool          recording = false;
+		std::uint32_t frame = 0;
+		std::uint64_t rows = 0;
+		std::uint64_t dropped = 0;
+	};
+
+	// The fault's line for the log, laid out as the log's other lines are (CommonLibF4's spdlog pattern
+	// "[%T.%e] [%=5t] [%L] %v", Windows' line end), into a_out; its length. Written while the game may be crashing, so no
+	// allocation, no locale and no lock: std::to_chars and copies only. Cut short, never overrun, when a_out is small.
+	inline std::size_t FaultLine(std::span<char> a_out, const Fault& a_fault) noexcept
+	{
+		std::size_t n = 0;
+		const auto  put = [&](std::string_view a_text) {
+			for (const auto c : a_text) {
+				if (n < a_out.size()) {
+					a_out[n++] = c;
+				}
+			}
+		};
+		// a_value in a_base (10, or 16 in capitals), with zeros in front up to a_width digits.
+		const auto number = [&](std::uint64_t a_value, int a_base, std::size_t a_width) {
+			char       digits[24]{};
+			const auto end = std::to_chars(digits, digits + sizeof(digits), a_value, a_base).ptr;
+			for (auto i = static_cast<std::size_t>(end - digits); i < a_width; ++i) {
+				put("0");
+			}
+			for (auto* c = digits; c != end; ++c) {
+				const char u = *c >= 'a' && *c <= 'f' ? static_cast<char>(*c - 'a' + 'A') : *c;
+				put({ &u, 1 });
+			}
+		};
+		const auto upperHex = [&](std::uint64_t a_value, std::size_t a_width) { number(a_value, 16, a_width); };
+
+		put("[");
+		number(a_fault.hour, 10, 2);
+		put(":");
+		number(a_fault.minute, 10, 2);
+		put(":");
+		number(a_fault.second, 10, 2);
+		put(".");
+		number(a_fault.millis, 10, 3);
+		put("] [");
+		// %=5t: the thread id centred in five
+		char       tid[16]{};
+		const auto tidSize = static_cast<std::size_t>(std::to_chars(tid, tid + sizeof(tid), a_fault.thread).ptr - tid);
+		const auto pad = tidSize < 5 ? 5 - tidSize : 0;
+		for (std::size_t i = 0; i < pad / 2; ++i) {
+			put(" ");
+		}
+		put({ tid, tidSize });
+		for (std::size_t i = 0; i < pad - pad / 2; ++i) {
+			put(" ");
+		}
+		put("] [W] EngineTrace: exception ");
+		upperHex(a_fault.code, 8);
+		put(" at ");
+		switch (a_fault.where) {
+		case Fault::Where::kGame:
+			put("+");
+			upperHex(a_fault.at, 0);
+			put(" in the game's exe");
+			break;
+		case Fault::Where::kStubs:
+			put("+");
+			upperHex(a_fault.at, 0);
+			put(" in the probes' stubs");
+			break;
+		case Fault::Where::kPlugin:
+			put("+");
+			upperHex(a_fault.at, 0);
+			put(" in this plugin's DLL");
+			break;
+		case Fault::Where::kElsewhere:
+			put("0x");
+			upperHex(a_fault.at, 0);
+			put(" outside the game and this plugin");
+			break;
+		}
+		put(", thread ");
+		number(a_fault.thread, 10, 0);
+		put(a_fault.main ? " (main)" : " (not main)");
+		put(", frame ");
+		number(a_fault.frame, 10, 0);
+		put(a_fault.recording ? ", recording on" : ", recording off");
+		put(", ring rows ");
+		number(a_fault.rows, 10, 0);
+		put(" dropped ");
+		number(a_fault.dropped, 10, 0);
+		put(" (first chance: the game crashes unless a handler takes it)\r\n");
+		return n;
+	}
+
 	inline bool Space(char a_c)
 	{
 		return a_c == ' ' || a_c == '\t' || a_c == '\r' || a_c == '\n';

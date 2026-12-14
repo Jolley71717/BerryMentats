@@ -17,6 +17,8 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <tuple>
+#include <utility>
 
 // wingdi.h defines ERROR, which collides with REX::ERROR.
 #undef ERROR
@@ -208,6 +210,134 @@ namespace Plugin
 			}
 		}
 
+		// A line in the log when the game faults, so the last seconds before a crash are in it. The log's own lines are
+		// flushed one by one (CommonLibF4's F4SE::Init sets spdlog's flush_on to the log's level), but between the
+		// 10-second lines, and with recording off, the plugin writes nothing: a crash left no line of ours near it. A
+		// vectored exception handler put first in line sees a fault on the faulting thread before any frame handler, and
+		// before any crash logger's vectored handler put in earlier (one put first in line later runs before it).
+		// It writes one line straight to the log file through a handle of its own, opened at load: no spdlog (its lock may
+		// be held by the thread that faulted), no allocation, no lock. A handler that terminates the game after it (a crash
+		// logger) still finds the line written. It can't tell a crash from a fault someone will catch (the game's own
+		// __try, the trace's form ID read), so it writes each faulting address once (FAULT_PLACES of them, then one line
+		// a second at most) and says "first chance". A fast fail (__fastfail) ends the process without an exception
+		// handler, and so without a line.
+		namespace Faults
+		{
+			HANDLE                 file = INVALID_HANDLE_VALUE;  // the log, opened again to append to
+			std::uintptr_t         gameBase = 0, gameEnd = 0, ownBase = 0, ownEnd = 0;
+			std::atomic<bool>      busy{ false };
+			constexpr std::size_t  FAULT_PLACES = 32;
+			std::array<std::atomic<std::uint64_t>, FAULT_PLACES> places{};
+			std::atomic<std::uint64_t>                           lastLate{ 0 };  // GetTickCount64 of the last line past them
+
+			// The codes a crash ends with, not the ones the game and the runtime raise to be caught (a C++ throw, a
+			// thread's name for a debugger). Not a stack overflow: this handler runs first, on the thread
+			// that overflowed, with only the guard page's slack left, and a second overflow in here ends the process with no
+			// handler after ours, so a crash logger would write nothing for it.
+			bool Fatal(DWORD a_code)
+			{
+				switch (a_code) {
+				case EXCEPTION_ACCESS_VIOLATION:
+				case EXCEPTION_IN_PAGE_ERROR:
+				case EXCEPTION_ILLEGAL_INSTRUCTION:
+				case EXCEPTION_PRIV_INSTRUCTION:
+				case EXCEPTION_NONCONTINUABLE_EXCEPTION:
+				case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
+				case EXCEPTION_INT_DIVIDE_BY_ZERO:
+				case EXCEPTION_INT_OVERFLOW:
+				case EXCEPTION_BREAKPOINT:  // an int3: code run into a function's padding
+				case 0xC0000374:            // STATUS_HEAP_CORRUPTION
+				case 0xC0000409:            // STATUS_STACK_BUFFER_OVERRUN
+					return true;
+				default:
+					return false;
+				}
+			}
+
+			// Whether a fault at a_at gets a line: the first time at each place, then one a second.
+			bool Worth(std::uint64_t a_at)
+			{
+				for (auto& place : places) {
+					auto seen = place.load(std::memory_order_relaxed);
+					if (seen == a_at) {
+						return false;
+					}
+					if (seen == 0 && (place.compare_exchange_strong(seen, a_at, std::memory_order_relaxed) || seen == a_at)) {
+						return seen == 0;
+					}
+				}
+				const auto now = GetTickCount64();
+				auto       last = lastLate.load(std::memory_order_relaxed);
+				return now - last >= 1000 && lastLate.compare_exchange_strong(last, now, std::memory_order_relaxed);
+			}
+
+			LONG CALLBACK OnException(EXCEPTION_POINTERS* a_info)
+			{
+				if (!a_info || !a_info->ExceptionRecord || file == INVALID_HANDLE_VALUE || !Fatal(a_info->ExceptionRecord->ExceptionCode)) {
+					return EXCEPTION_CONTINUE_SEARCH;
+				}
+				const auto at = reinterpret_cast<std::uintptr_t>(a_info->ExceptionRecord->ExceptionAddress);
+				// One thread at a time, and never again inside itself (a fault while writing comes back here).
+				if (!Worth(at) || busy.exchange(true, std::memory_order_acquire)) {
+					return EXCEPTION_CONTINUE_SEARCH;
+				}
+				SYSTEMTIME time{};
+				GetLocalTime(&time);
+				const auto  facts = Trace::Facts();
+				Text::Fault fault{ .hour = time.wHour, .minute = time.wMinute, .second = time.wSecond, .millis = time.wMilliseconds,
+					.thread = GetCurrentThreadId(), .main = GetCurrentThreadId() == mainThread, .code = a_info->ExceptionRecord->ExceptionCode,
+					.recording = facts.recording, .frame = facts.frame, .rows = facts.rows, .dropped = facts.dropped };
+				if (at >= gameBase && at < gameEnd) {
+					fault.where = Text::Fault::Where::kGame;
+					fault.at = at - gameBase;
+				} else if (facts.stubs != 0 && at >= facts.stubs && at < facts.stubs + facts.stubsSize) {
+					fault.where = Text::Fault::Where::kStubs;
+					fault.at = at - facts.stubs;
+				} else if (at >= ownBase && at < ownEnd) {
+					fault.where = Text::Fault::Where::kPlugin;
+					fault.at = at - ownBase;
+				} else {
+					fault.at = at;
+				}
+				std::array<char, 320> line{};
+				const auto            size = Text::FaultLine(line, fault);
+				DWORD                 written = 0;
+				WriteFile(file, line.data(), static_cast<DWORD>(size), &written, nullptr);
+				busy.store(false, std::memory_order_release);
+				return EXCEPTION_CONTINUE_SEARCH;
+			}
+
+			// The image a module spans in memory.
+			std::pair<std::uintptr_t, std::uintptr_t> Span(HMODULE a_module)
+			{
+				const auto base = reinterpret_cast<std::uintptr_t>(a_module);
+				const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+				const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+				return { base, base + nt->OptionalHeader.SizeOfImage };
+			}
+
+			// At load, once F4SE::Init has made the log: the log opened again to append to, and the handler put first in
+			// line. Appends from the two handles don't overwrite each other (FILE_APPEND_DATA here, spdlog's "ab").
+			std::string Install()
+			{
+				const auto folder = LogFolder();
+				if (folder.empty()) {
+					return "no log folder";
+				}
+				file = CreateFileW((folder / std::format("{}.log", F4SE::GetPluginName())).c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+					OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+				if (file == INVALID_HANDLE_VALUE) {
+					return std::format("the log could not be opened again (error {})", GetLastError());
+				}
+				std::tie(gameBase, gameEnd) = Span(GetModuleHandleW(nullptr));
+				std::tie(ownBase, ownEnd) = Span(reinterpret_cast<HMODULE>(REX::W32::GetCurrentModule()));
+				if (!AddVectoredExceptionHandler(1, OnException)) {
+					return "AddVectoredExceptionHandler failed";
+				}
+				return {};
+			}
+		}
+
 		void OnMessage(F4SE::MessagingInterface::Message* a_message)
 		{
 			if (!a_message) {
@@ -245,6 +375,9 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 		REX::WARN("EngineTrace: no frame call ({}): the ini's probes aren't put in and the 10-second lines don't come; the console command still works", why);
 	}
 	REX::INFO("EngineTrace: {}", Console::Install(static_cast<std::uint32_t>(mainThread)));
+	if (const auto why = Faults::Install(); !why.empty()) {
+		REX::WARN("EngineTrace: no line in the log when the game faults ({})", why);
+	}
 
 	pending = ReadProbes();
 	if (!pending.empty()) {

@@ -33,6 +33,40 @@ TEST("Plugin: a reply becomes one console line per part, none wider than asked")
 	CHECK(Text::ConsoleLines("x", 0).empty());
 }
 
+TEST("Plugin: a fault's line reads as the log's own lines, and a short buffer cuts it, never overruns")
+{
+	Text::Fault fault{ .hour = 9, .minute = 5, .second = 7, .millis = 42, .thread = 812, .main = true, .code = 0xC0000005, .where = Text::Fault::Where::kGame, .at = 0xC45150,
+		.recording = true, .frame = 4521, .rows = 1200, .dropped = 3 };
+	std::array<char, 320> buffer{};
+	std::string           line{ buffer.data(), Text::FaultLine(buffer, fault) };
+	CHECK(line ==
+		  "[09:05:07.042] [ 812 ] [W] EngineTrace: exception C0000005 at +C45150 in the game's exe, thread 812 (main), frame 4521, recording on, ring rows 1200 dropped 3 "
+		  "(first chance: the game crashes unless a handler takes it)\r\n");
+	// The same time stamp as spdlog's "[%T.%e] [%=5t]", so a reader sorting the log by time finds it in place.
+	const std::regex stamp{ "^\\[\\d\\d:\\d\\d:\\d\\d\\.\\d\\d\\d\\] \\[ *\\d+ *\\] \\[W\\] " };
+	CHECK(std::regex_search(line, stamp));
+
+	fault.where = Text::Fault::Where::kElsewhere;
+	fault.at = 0x7FF812345678;
+	fault.thread = 123456;
+	fault.main = false;
+	fault.recording = false;
+	line.assign(buffer.data(), Text::FaultLine(buffer, fault));
+	CHECK(line.starts_with("[09:05:07.042] [123456] [W] EngineTrace: exception C0000005 at 0x7FF812345678 outside the game and this plugin, thread 123456 (not main)"));
+	CHECK(line.find("recording off") != std::string::npos);
+	fault.where = Text::Fault::Where::kStubs;
+	fault.at = 0x40;
+	line.assign(buffer.data(), Text::FaultLine(buffer, fault));
+	CHECK(line.find("at +40 in the probes' stubs,") != std::string::npos);
+
+	std::array<char, 20> small{};
+	small.fill('#');
+	CHECK(Text::FaultLine(std::span{ small }.first(16), fault) == 16);
+	const std::string_view cut(small.data(), 16);
+	CHECK(cut == "[09:05:07.042] [");
+	CHECK(small[16] == '#');
+}
+
 TEST("Plugin: the ini's value is read from its section only, names in any case, comments skipped")
 {
 	const std::string ini =
