@@ -192,8 +192,9 @@ every 10 s gives each selected probe's calls: `EngineTrace: on at frame N, filte
 
 The CSV's columns: `seq,frame,probe,thread,main,tag,extra`. `tag` is the probe's subject (an actor's or a quest's form
 ID, or a pointer's low bits). `extra` is a second number: a quest stage, a bool argument, a wrap's or `f4mp_frame`'s
-0 for begin and 1 for end. To confirm the frame grouping `order` uses, look in the CSV: a `JobList_MainStep` pair and
-the `f4mp_frame` pair of one frame should carry the same frame number, or `split` says how often they don't.
+0 for begin and 1 for end. A bool or a char argument is read at its own width (its register's low byte), and a stage at
+its 16 bits, because the game's callers set only those bits and leave the rest of the register as it was. To confirm
+the frame grouping `order` uses, look in the CSV: a `JobList_MainStep` pair and the `f4mp_frame` pair of one frame should carry the same frame number, or `split` says how often they don't.
 
 ## The ini
 

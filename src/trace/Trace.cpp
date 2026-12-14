@@ -171,7 +171,7 @@ namespace Trace
 				value = a_r8;
 				break;
 			}
-			return a_arg.as == Probes::As::kForm ? FormIdAt(value) : static_cast<std::uint32_t>(value);
+			return a_arg.as == Probes::As::kForm ? FormIdAt(value) : Probes::Value(a_arg.as, value);
 		}
 
 		// What every stub calls (Stub.h), on whatever thread the engine ran the probed code. No lock, no allocation. A wrap's
