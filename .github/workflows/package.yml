@@ -148,7 +148,7 @@ jobs:
           cp -f "$GITHUB_WORKSPACE/$built/$name.dll" "$name.dll"
           sha256sum "$name-$VERSION.zip" "$name.dll" | tee "$name-$VERSION.sha256"
           rm -f "$name.dll"
-          unzip -Z1 "$name-$VERSION.zip"
+          python -I -c "import sys, zipfile; print(*zipfile.ZipFile(sys.argv[1]).namelist(), sep=chr(10))" "$name-$VERSION.zip"  # no unzip in the runner's Git Bash
           echo "PLUGIN=$name" >> "$GITHUB_ENV"
 
       - name: Summary
