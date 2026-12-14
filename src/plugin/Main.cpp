@@ -231,7 +231,9 @@ namespace Plugin
 			std::atomic<std::uint64_t>                           lastLate{ 0 };  // GetTickCount64 of the last line past them
 
 			// The codes a crash ends with, not the ones the game and the runtime raise to be caught (a C++ throw, a
-			// thread's name for a debugger).
+			// thread's name for a debugger). Not a stack overflow: this handler runs first, on the thread
+			// that overflowed, with only the guard page's slack left, and a second overflow in here ends the process with no
+			// handler after ours, so a crash logger would write nothing for it.
 			bool Fatal(DWORD a_code)
 			{
 				switch (a_code) {
@@ -243,7 +245,6 @@ namespace Plugin
 				case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
 				case EXCEPTION_INT_DIVIDE_BY_ZERO:
 				case EXCEPTION_INT_OVERFLOW:
-				case EXCEPTION_STACK_OVERFLOW:
 				case EXCEPTION_BREAKPOINT:  // an int3: code run into a function's padding
 				case 0xC0000374:            // STATUS_HEAP_CORRUPTION
 				case 0xC0000409:            // STATUS_STACK_BUFFER_OVERRUN
