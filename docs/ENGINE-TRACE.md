@@ -321,7 +321,7 @@ log's level), so whatever the plugin wrote survives a crash. But between the 10-
 it writes nothing, so a crash could come with no line of the plugin's near it.
 
 So the plugin also puts in a vectored exception handler at load, first in line. When the game takes an exception a
-crash ends with (an access violation, an illegal instruction or an `int3`, a stack overflow, a divide by zero, heap
+crash ends with (an access violation, an illegal instruction or an `int3`, a divide by zero, heap
 corruption and the like), the handler writes one line to the log before the game's own handlers run, and before a crash
 logger's unless that one put its own vectored handler first in line after this plugin loaded:
 
