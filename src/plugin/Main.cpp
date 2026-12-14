@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <string>
@@ -93,6 +94,8 @@ namespace Plugin
 				}
 				return static_cast<bool>(file);
 			}
+
+			std::optional<std::string> ReadBeside(std::string_view a_name) override;
 		};
 
 		PluginHost                 host;
@@ -102,16 +105,41 @@ namespace Plugin
 		bool                       warnedThread = false;
 		constexpr std::uint32_t    PLAYER = 0x14;  // the player character, the `players` filter's one actor here
 
-		// The plugin's ini: the DLL's own path with .ini for .dll (Data\F4SE\Plugins\<the plugin>.ini), so it is named
-		// as the DLL is. Its [Trace] sProbes, or nothing.
-		std::string ReadProbes()
+		// The plugin's DLL's own path (Data\F4SE\Plugins\<the plugin>.dll), or nothing.
+		std::filesystem::path DllPath()
 		{
 			std::array<wchar_t, 32768> buffer{};
 			const auto                 length = GetModuleFileNameW(reinterpret_cast<HMODULE>(REX::W32::GetCurrentModule()), buffer.data(), static_cast<DWORD>(buffer.size()));
 			if (length == 0 || length >= buffer.size()) {
 				return {};
 			}
-			auto path = std::filesystem::path{ std::wstring_view{ buffer.data(), length } };
+			return std::filesystem::path{ std::wstring_view{ buffer.data(), length } };
+		}
+
+		std::optional<std::string> PluginHost::ReadBeside(std::string_view a_name)
+		{
+			const auto dll = DllPath();
+			if (dll.empty()) {
+				return std::nullopt;
+			}
+			std::ifstream file{ dll.parent_path() / a_name, std::ios::binary };
+			if (!file) {
+				return std::nullopt;
+			}
+			std::ostringstream text;
+			text << file.rdbuf();
+			return text.str();
+		}
+
+		// The plugin's ini: the DLL's own path with .ini for .dll (Data\F4SE\Plugins\<the plugin>.ini), so it is named
+		// as the DLL is. Its [Trace] sProbes (built-in probes' names, Address Library IDs, CommonLibF4's names: Picks.h),
+		// or nothing.
+		std::string ReadProbes()
+		{
+			auto path = DllPath();
+			if (path.empty()) {
+				return {};
+			}
 			path.replace_extension(L".ini");
 			std::ifstream file{ path, std::ios::binary };
 			if (!file) {

@@ -2,20 +2,22 @@
 
 A rig run can prove what the game runs, not only what the decompile says it would: which engine functions were
 called, how often, on which threads, and in what order against each other and against other plugins' work (their
-marks). The trace counts calls to a fixed list of engine functions (probes) while the game runs, keeps an ordered record of the
-ones that matter for ordering, and writes both out on demand, in lines a rig plan's checks read.
+marks). The trace counts calls to engine functions (probes: a compiled-in table, and any function picked by its
+Address Library ID) while the game runs, keeps an ordered record of the ones that matter for ordering, and writes both
+out on demand, in lines a rig plan's checks read.
 
 It is a developer's tool: installing the plugin is the opt-in. Even then nothing is patched until the console's
-`enginetrace on`, or the ini's `sProbes` key, asks for probes by name.
+`enginetrace on`, or the ini's `sProbes` key, asks for probes by name or ID.
 
 Below, `<plugin>` is the plugin's name, its DLL's file name without `.dll` (src/trace/Mark.h's `RECEIVER`). Its log
 is `<plugin>.log` in `Documents\My Games\Fallout4\F4SE`, its ini `Data\F4SE\Plugins\<plugin>.ini`.
 
 ## Probes
 
-The probes are compiled in (`src/trace/Probes.h`), never typed in: `enginetrace on` takes names from that table only.
-Each was read in the game's own code (1.11.240, decompiled) before it went in: its prologue, that no jump lands inside
-the bytes it moves, and what its arguments are. The table's comment gives each one's evidence by +RVA. Kinds:
+The built-in probes are compiled in (`src/trace/Probes.h`). Each was read in the game's own code (1.11.240,
+decompiled) before it went in: its prologue, that no jump lands inside the bytes it moves, and what its arguments are.
+The table's comment gives each one's evidence by +RVA. Any other function can be picked by ID
+(["Probes picked by ID"](#probes-picked-by-id)). Kinds:
 
 - **entry**: the function's first whole instructions (5 to 16 bytes) move to a stub of ours and a 5-byte jump takes
   their place. Every caller is seen, direct or through a vtable.
@@ -39,6 +41,60 @@ engine's window-message pumps `Pump_C336B0`, `Pump_C33950`, `Pump_C3A010`, `Pump
 F4Multiplayer's marks `f4mp_frame`, `f4mp_disable`, `f4mp_reset3d_queued` (and `f4mp_drop3d_hold`, `f4mp_drop3d_release`,
 reserved for when it holds 3D drops).
 
+### Probes picked by ID
+
+A word of `enginetrace on` or `sProbes` that is no built-in probe is looked up, in this order, as:
+
+- an Address Library ID (`2200919`, or `ID_2200919`, the name a picked probe without one lists as);
+- a name CommonLibF4 gives one function (`Actor::Reset3D`). `src/trace/CommonLibNames.h` holds the 930 functions
+  CommonLibF4 calls by ID, generated from its headers by `xmake l tools/names.lua` (`--check` says whether it is up to
+  date with `lib/commonlibf4`; the Linux tests run that). A name CommonLibF4 gives more than one ID is refused: pick one
+  by ID;
+- a name in `<plugin>-names.tsv` beside the DLL, if there is one: `ID<TAB>name` lines, `#` comments, or a first line
+  naming `id` and `name` columns in any order. It is the user's own file, never shipped; the log says how many names it
+  read.
+
+An ID becomes an entry probe of the function the Address Library puts there, numbered after the table's (128 at most),
+with the name CommonLibF4 or the names file gives it (`<name> picked: id=N +RVA (name from X)` in the log). An ID the
+Address Library doesn't have is refused; one at a built-in entry probe's place is that probe. A picked probe's tag is
+rcx's low 32 bits, its extra 0.
+
+Its first instructions are planned from the exe as it is in memory (`src/trace/Decode.cpp`, with the Zydis decoder):
+
+- The ID must start a function by the exe's .pdata. Refused: an address inside a function, a chained part of another
+  function, and a leaf function (no unwind data, so no end to check against: `JobList_Wait`'s +16884A0).
+- Whole instructions are decoded up to 5 bytes or more (24 at most) and moved to the stub. A rip-relative operand
+  (`mov rax, [rip+x]`) has its displacement set again for the stub's place. Refused: a relative branch or call, an
+  indirect jump, a return or an int3 (the padding after a function) among them; a function shorter than 5 bytes; an
+  address-size-prefixed rip operand.
+- No jump may land inside the moved bytes (the start itself is fine). The function's own code is followed from its
+  start and from its chained parts by every branch, as far as a return or an unconditional jump, and every branch
+  target and rip operand is checked. So is every 4-byte value in its code that, read as an RVA, points inside them: a
+  switch's table of addresses. Code that can't be decoded on the path from the start refuses; after a call (it may
+  not return), or in a part reached only through a table, it is read as data.
+- Not checked: another function's jump into the first bytes. Compiled code has no reason to make one.
+
+Over the whole 1.11.240 exe, 124,437 of its 129,016 functions plan in about half a second. Of the rest, 4,491 have a
+relative branch among their first bytes, 86 are too short, one has an indirect branch there and one has a jump back
+into them. Every built-in entry probe plans as the table has it. The unit tests check both when `BM_GAME_EXE` names the
+exe (the sweep with `BM_SWEEP` set too).
+
+### Stacking on other plugins' hooks
+
+A place another plugin has hooked is probed on top of their hook, not refused, when their hook is one of these:
+
+- a function's start that is a 5-byte `E9 rel32` or a 6-byte `FF 25 disp32` (F4SE's own form, Write6Branch: F4SE
+  hooks `TaskQueue_Drain`'s +C45150 so): the stub records, then jumps where their jump went, read from their jump. Our
+  `E9` takes their first five bytes; their hook runs as before, and the game's code through their trampoline;
+- a call site whose `E8` calls code outside the game's exe: the stub records, then calls their target;
+- a vtable slot that points outside the game's code: recorded, then passed on.
+
+The log and `list` name whose hook it is: `stacked on f4se_1_11_240.dll's hook`, found by following their jump through
+up to three trampolines (`E9`, `EB`, `FF 25`, `mov rax/r11, imm64; jmp`) to the module that owns the code (its file
+name only). Only the game's own bytes are ever written, with the same thread stop and the same check: the bytes seen
+when the stub was made must still be there when the patch is written, or it is refused. Nothing in another module's
+memory or trampoline is changed.
+
 ### How a probe runs
 
 An entry, call or slot stub never wraps the engine's function. It saves every volatile register and the flags, calls
@@ -59,11 +115,13 @@ flight from before it can't land in the cleared ring.
 
 ### Safety
 
-- Before every patch the place is checked against 1.11.240: the moved bytes, the call's target, the slot's function
-  (or a hook of this plugin's or of F4Multiplayer's already in the slot: F4Multiplayer's Puppets hooks `Actor_Update`'s
-  slot, and either order chains). The Address Library's offset for the ID is
-  checked against the table's +RVA too. Anything else is refused with a line in the log
-  (`EngineTrace: <probe> refused: <why>`), never patched.
+- Before every patch a built-in probe's place is checked against 1.11.240: the moved bytes, the call's target, the
+  slot's function, and the Address Library's offset for its ID against the table's +RVA. A picked probe's function is
+  planned from its code (["Probes picked by ID"](#probes-picked-by-id)). A place another plugin has hooked is stacked on
+  (["Stacking on other plugins' hooks"](#stacking-on-other-plugins-hooks)): F4Multiplayer's Puppets hooks
+  `Actor_Update`'s slot, and either order chains. Anything else is refused with a line in the log
+  (`EngineTrace: <probe> refused: <why>`), never patched. The bytes seen then are compared again with every thread
+  stopped, right before they are written: changed in between, the probe is refused.
 - Patching happens with every other thread of the game suspended. The threads are listed by the kernel
   (NtQuerySystemInformation) into memory made beforehand, and listed again once all are stopped. A thread started
   since, a live one that couldn't be stopped, or one stopped inside the instructions being moved means everything is
@@ -77,7 +135,8 @@ flight from before it can't land in the cleared ring.
   any code made at run time. So don't trust a WPR trace's stacks while the trace records.
 - A form ID is read from an argument under `__try`: a stale pointer faults there and stops there.
 - The ini's `sProbes` go in at the first frame after the game's data is loaded (F4SE's `kGameDataReady`), once every
-  plugin has hooked what it hooks at load. A place another plugin has patched by then is refused.
+  plugin has hooked what it hooks at load. A place another plugin has hooked by then is stacked on or refused, as
+  above.
 - Patches stay in once made; `enginetrace off` stops recording.
 
 ## The command
@@ -89,12 +148,12 @@ console's own queue (src/plugin/Console.cpp says how the game runs a console lin
 
 | | |
 |---|---|
-| `enginetrace` / `status` | `enginetrace=on selected= in= refused= of= filter= ring=rows/capacity dropped= lost= frame=` |
-| `enginetrace on [probe,...\|all]` | puts in the probes not in yet (all with no list), selects them, records |
+| `enginetrace` / `status` | `enginetrace=on selected= in= refused= stacked= of= picked= filter= ring=rows/capacity dropped= lost= frame=` (`stacked`: put in on another plugin's hook; `picked`: probes picked by ID) |
+| `enginetrace on [probe,...\|all]` | puts in the probes not in yet (all with no list), selects them, records. A probe is a built-in one's name, an Address Library ID or a function's name (["Probes picked by ID"](#probes-picked-by-id)), separated by commas or spaces; `all` is the built-in table and the picked ones |
 | `enginetrace off` | stops recording; the counts and rows stay |
 | `enginetrace dump` | one log line per probe, and the ring's rows to `<plugin>.csv` beside the log |
 | `enginetrace clear` | every count and row gone |
-| `enginetrace list` | each probe: kind, +RVA, `on`/`idle`/`off`/`refused`, `ordered` |
+| `enginetrace list` | each probe: name, kind, `id=N +RVA`, `on`/`idle`/`off`/`refused`, why it was refused or whose hook it is stacked on, `ordered`: `Actor_Reset3D entry id=2229913 +C742F0 on ordered; TaskQueue_Drain entry id=2229181 +C45150 on (stacked on f4se_1_11_240.dll's hook)` |
 | `enginetrace only <formid>\|players\|all` | actor probes' calls for one actor, for the players (["The players filter"](#the-players-filter)), or everyone's. Probes whose tag is no actor (quests, job lists) and marks are never filtered |
 | `enginetrace ring <probe,...\|all\|default\|none>` | which probes' calls become ring rows (`default`: the table's `ordered` ones). Busy probes (`JobList_Wait`, 39 callers, many a frame; `Actor_Update`; the movement probes) are counted only: named here, they fill the ring in seconds |
 | `enginetrace order <a> <b> [same]` | over the ring: in each frame (with `same`, each frame and actor) where both ran, whether a's first call came before b's: `order a<b groups= held= broke= onlyA= onlyB= firstBroke= dropped= lost= verdict=` |
@@ -143,14 +202,14 @@ is put in until the console asks.
 
 ```ini
 [Trace]
-; Probes put in at the first frame after the game's data is loaded, as `enginetrace on` takes them: names separated
-; by commas, or all. Empty or missing: none.
+; Probes put in at the first frame after the game's data is loaded, as `enginetrace on` takes them: names or Address
+; Library IDs separated by commas or spaces, or all. Empty or missing: none.
 sProbes = Actor_Reset3D,Actor_Reset3DRun,JobList_MainStep
 ```
 
-Names are case-insensitive, and only whole-line comments (`;` or `#`) are skipped: a comment after the value is read
-as part of it. The log says what was put in (`EngineTrace: sProbes: <reply>`), so a rig run counts from the main menu
-on.
+The section and key names are case-insensitive (probe names are not), and only whole-line comments (`;` or `#`) are
+skipped: a comment after the value is read as part of it. The log says what was put in
+(`EngineTrace: sProbes: <reply>`), so a rig run counts from the main menu on.
 
 ## The players filter
 
@@ -201,7 +260,12 @@ during the scene shows `dropped=` climbing if not. Every dump line is one regex 
 
 - `src/trace/` is the trace core, the static library `TraceCore` (xmake.lua). It includes nothing of the plugin's: only
   CommonLibF4/REX, Windows and the standard library. What it needs from whoever loads it is `Trace::Host`
-  (`src/trace/Host.h`): memory near the game's code for its stubs, log lines, a flush, and a file for the rows.
+  (`src/trace/Host.h`): memory near the game's code for its stubs, log lines, a flush, a file for the rows, and the
+  local names file's text.
+- `src/trace/Decode.cpp` is the static library `TraceDecode`: the exe's .pdata, the plan of a picked probe's first
+  instructions and the stacking forms, with the Zydis decoder (`lib/zydis`, its decoder only). It knows nothing of
+  the game but bytes, so the unit tests build it on Linux too. `src/trace/Names.h` and `Picks.h` (the name tables, the
+  local names file, a probe list's words) are game-free headers.
 - `src/plugin/` is the plugin: `Main.cpp` (the F4SE load, the host, the ini, the messaging listener that hands marks to
   `Trace::OnMessage`, and the frame call), `Console.cpp` (the console command) and `Text.h` (their text handling,
   covered by the unit tests).
@@ -215,5 +279,8 @@ during the scene shows `dropped=` climbing if not. Every dump line is one regex 
   game looks a line's first word up with +5BBE00 (ID 2204359), table by table, name or short name, and the first match
   wins.
 - The unit tests (`tests/`) cover the core's game-free headers (the probe table, stubs run as machine code on Windows,
-  the recorder, the ring, the verdicts, the dump's format) and the plugin's text handling. Anything that touches the
-  game is only tested in a game.
+  the recorder, the ring, the verdicts, the dump's format), the decoder (real prologues of the game as bytes, each
+  refusal on a made-up image, a picked function's stub and stubs stacked on `E9`, `FF 25` and `E8` hooks run as machine
+  code on Windows), the name tables and the plugin's text handling. With `BM_GAME_EXE` naming 1.11.240's exe they also
+  plan every built-in entry probe from the real exe (and, with `BM_SWEEP`, every function in it). Anything that
+  touches the game is only tested in a game.

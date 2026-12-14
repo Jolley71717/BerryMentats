@@ -8,11 +8,11 @@
 
 #include "trace/Mark.h"
 
-// The engine trace's probes (docs/ENGINE-TRACE.md): the engine functions a rig run can count and order, named here and
-// nowhere else. A probe is never an address typed in by someone: `enginetrace on` takes names from this table only, and
-// every place it patches is checked against what 1.11.240 has there first (its bytes, its call's target, its vtable
-// slot's function), so a game, a library file or another plugin's hook that differs gets a refusal in the log, not a
-// patch. Trace.cpp spells each Address Library ID out again as a REL::ID with its +RVA (for the engine audit) and checks the two lists agree at compile time; tests/EngineTraceTests.cpp checks the table.
+// The engine trace's built-in probes (docs/ENGINE-TRACE.md): the engine functions a rig run can count and order, each
+// read by hand. (`enginetrace on` also takes any function by Address Library ID or CommonLibF4 name, checked by the
+// plugin itself as it puts it in: Picks.h, Decode.h.) Every place the table patches is checked against what 1.11.240
+// has there first (its bytes, its call's target, its vtable slot's function), so a game or a library file that differs
+// gets a refusal in the log, not a patch; another plugin's hook found there is stacked on (Trace.cpp, Prepare). Trace.cpp spells each Address Library ID out again as a REL::ID with its +RVA (for the engine audit) and checks the two lists agree at compile time; tests/EngineTraceTests.cpp checks the table.
 //
 // Each probe was read in the game's own code (1.11.240, decompiled) before it went in: its prologue, that no jump lands
 // inside the bytes moved, and what its arguments are. None of the moved instructions reads memory relative to the
@@ -212,6 +212,10 @@ namespace Trace::Probes
 	};
 
 	inline constexpr std::size_t COUNT = PROBES.size();
+
+	// Probes picked by Address Library ID or name (Picks.h) take the numbers after the table's: COUNT up to CAPACITY.
+	inline constexpr std::size_t MAX_PICKED = 128;
+	inline constexpr std::size_t CAPACITY = COUNT + MAX_PICKED;
 
 	// The index of a probe by name, or COUNT.
 	constexpr std::size_t Find(std::string_view a_name)

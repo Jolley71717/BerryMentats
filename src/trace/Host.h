@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,5 +27,9 @@ namespace Trace
 
 		// The ring's rows as a file named a_name beside the log, a line each; false when it can't be written.
 		virtual bool WriteRows(std::string_view a_name, std::span<const std::string> a_lines) = 0;
+
+		// The text of a file named a_name beside the plugin's DLL (the local names file, Picks::LocalNames), or nothing when
+		// there is none. Read once, when a probe list first names something the shipped table doesn't.
+		virtual std::optional<std::string> ReadBeside([[maybe_unused]] std::string_view a_name) { return std::nullopt; }
 	};
 }

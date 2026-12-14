@@ -4,17 +4,24 @@
 #include <RE/B/BSGraphics.h>
 #include <RE/T/TESForm.h>
 
+#include "trace/CommonLibNames.h"
+#include "trace/Decode.h"
+#include "trace/Picks.h"
 #include "trace/Probes.h"
 #include "trace/Record.h"
 #include "trace/Stub.h"
 
+#include <REL/Offset2ID.h>
+
 #include <Windows.h>
 #include <winternl.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <span>
 #include <string>
@@ -27,6 +34,7 @@ namespace Trace
 {
 	namespace
 	{
+		using Probes::CAPACITY;
 		using Probes::COUNT;
 		using Probes::Kind;
 		using Probes::PROBES;
@@ -98,10 +106,30 @@ namespace Trace
 			std::string    refused;     // why it can't be, once asked
 			std::uintptr_t stub = 0;    // its stub, once written
 			bool           unwound = false;  // its stub's RUNTIME_FUNCTIONs given to the system (RtlAddFunctionTable)
+			std::string    stacked;          // in on top of another module's hook: whose (empty: on the game's own code)
 		};
-		std::array<State, COUNT> states{};  // main thread
+		std::array<State, CAPACITY> states{};  // main thread; by probe number: the built-in table's, then the picked ones
 		// Each stub's ranges with unwind data: its save, and a wrap's frame (RtlAddFunctionTable keeps a pointer: they stay).
-		std::array<RUNTIME_FUNCTION, 2 * COUNT> functions{};
+		std::array<RUNTIME_FUNCTION, 2 * CAPACITY> functions{};
+
+		Picks::Table      picks;  // added to on the main thread, read by Record on any
+		Picks::LocalNames localNames;
+		bool              localRead = false;
+
+		// The local names file beside the DLL (Picks::LocalNames), named as the plugin is.
+		std::string LocalNamesFile() { return std::format("{}-names.tsv", RECEIVER); }
+
+		// What lists and rows call probe a_i.
+		std::string_view NameOf(std::size_t a_i)
+		{
+			if (a_i < COUNT) {
+				return PROBES[a_i].name;
+			}
+			if (a_i - COUNT < picks.Count()) {
+				return picks.At(a_i - COUNT).name;
+			}
+			return {};
+		}
 
 		std::uintptr_t memory = 0;
 		std::size_t    memoryUsed = 0;
@@ -152,11 +180,16 @@ namespace Trace
 		{
 			const bool returned = (a_probe & Stub::EXIT) != 0;
 			const auto i = a_probe & ~Stub::EXIT;
-			if (i >= COUNT || !recorder.Selected(i)) {
+			if (i >= CAPACITY || !recorder.Selected(i)) {
+				return;
+			}
+			const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
+			if (i >= COUNT) {
+				// A picked probe: an entry probe whose tag is rcx's low 32 bits (Picks.h).
+				recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), static_cast<std::uint32_t>(a_rcx), 0);
 				return;
 			}
 			const auto& probe = PROBES[i];
-			const auto  thread = static_cast<std::uint32_t>(GetCurrentThreadId());
 			const auto  tag = returned ? 0 : Pick(probe.tag, a_rcx, a_rdx, a_r8);
 			const auto  extra = probe.kind == Kind::kWrap ? (returned ? 1u : 0u) : Pick(probe.extra, a_rcx, a_rdx, a_r8);
 			recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), tag, extra);
@@ -165,6 +198,84 @@ namespace Trace
 		std::uintptr_t ImageBase()
 		{
 			return reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+		}
+
+		// The game's image as Decode reads it: its bytes as mapped, and its .pdata (the exception directory), whose
+		// RUNTIME_FUNCTIONs are laid out as Decode::Function. The chained parts are found once, at the first pick.
+		const Decode::Image& GameImage()
+		{
+			static const Decode::Image image = [] {
+				const auto base = ImageBase();
+				const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+				const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+				const auto& pdata = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+				static_assert(sizeof(RUNTIME_FUNCTION) == sizeof(Decode::Function));
+				const auto entries = std::span{ reinterpret_cast<const Decode::Function*>(base + pdata.VirtualAddress), pdata.Size / sizeof(Decode::Function) };
+				Decode::Image out{ reinterpret_cast<const std::uint8_t*>(base), nt->OptionalHeader.SizeOfImage, entries };
+				static const auto parts = Decode::ChainedParts(out);
+				out.parts = parts;
+				out.partsKnown = true;
+				return out;
+			}();
+			return image;
+		}
+
+		// Memory read without faulting (ReadProcessMemory): another module's trampoline, a pointer a hook left.
+		bool ReadMemory(std::uintptr_t a_address, std::span<std::uint8_t> a_out)
+		{
+			SIZE_T read = 0;
+			return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(a_address), a_out.data(), a_out.size(), &read) && read == a_out.size();
+		}
+
+		// The file name of the module that holds a_address (never its folder: the log names no path), or nothing.
+		std::string ModuleName(std::uintptr_t a_address)
+		{
+			HMODULE module = nullptr;
+			if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(a_address), &module) || !module) {
+				return {};
+			}
+			std::array<wchar_t, 32768> buffer{};
+			const auto                 length = GetModuleFileNameW(module, buffer.data(), static_cast<DWORD>(buffer.size()));
+			if (length == 0 || length >= buffer.size()) {
+				return {};
+			}
+			return std::filesystem::path{ std::wstring_view{ buffer.data(), length } }.filename().string();
+		}
+
+		// Whose hook a jump or a call or a slot of the game's goes to: the module its code is in, after a trampoline or two.
+		std::string HookOwner(std::uintptr_t a_target)
+		{
+			const auto owned = [](std::uint64_t a_at) { return !ModuleName(static_cast<std::uintptr_t>(a_at)).empty(); };
+			const auto at = Decode::Follow(a_target, ReadMemory, owned);
+			const auto name = ModuleName(static_cast<std::uintptr_t>(at));
+			return name.empty() ? std::string{ "a hook in memory no module owns" } : std::format("{}'s hook", name);
+		}
+
+		// The Address Library's offset for an ID, exactly: REL::ID's own lookup ends the game for an ID it lacks (and,
+		// with a version-0 file, gives a neighbour's offset), so a picked ID is looked up here, sorted from Offset2ID.
+		std::optional<std::uint32_t> OffsetOf(std::uint32_t a_id)
+		{
+			static const auto byId = [] {
+				auto* const offsets = REL::Offset2ID::GetSingleton();
+				if (offsets->size() == 0) {
+					offsets->load_v2();  // a version-0 or version-2 file (the F4SE Address Library for 1.11.240)
+				}
+				if (offsets->size() == 0) {
+					offsets->load_v5();
+				}
+				std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
+				out.reserve(offsets->size());
+				for (const auto& m : *offsets) {
+					out.emplace_back(m.id, m.offset);
+				}
+				std::ranges::sort(out);
+				return out;
+			}();
+			const auto at = std::ranges::lower_bound(byId, std::pair<std::uint64_t, std::uint64_t>{ a_id, 0 });
+			if (at == byId.end() || at->first != a_id || at->second > UINT32_MAX) {
+				return std::nullopt;
+			}
+			return static_cast<std::uint32_t>(at->second);
 		}
 
 		// Whether a_address is in a_module's image.
@@ -179,21 +290,8 @@ namespace Trace
 			return a_address >= base && a_address < base + nt->OptionalHeader.SizeOfImage;
 		}
 
-		// Whether a slot already points at a hook the trace chains after: one in this plugin's own image, or
-		// F4Multiplayer's Actor_Update hook (its Puppets hooks slot 0xCF of Actor's vtable when its first stand-in is made,
-		// from F4Multiplayer.dll). Either order chains: the trace's stub goes on to the hook it found, and a hook written
-		// after the stub goes on to the stub.
-		bool OursAt(std::uintptr_t a_address)
-		{
-			HMODULE self = nullptr;
-			if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&Record), &self) &&
-				InImage(self, a_address)) {
-				return true;
-			}
-			return InImage(GetModuleHandleW(L"F4Multiplayer.dll"), a_address);
-		}
-
-		// One place to write, and how far past it no thread may be stopped (an entry's moved instructions after the first).
+		// One place to write, what it held when it was checked, and how far past it no thread may be stopped (an entry's
+		// moved instructions after the first, or the rest of another hook's jump).
 		struct Patch
 		{
 			std::size_t                 probe = 0;
@@ -201,19 +299,21 @@ namespace Trace
 			std::array<std::uint8_t, 8> bytes{};
 			std::size_t                 size = 0;
 			std::size_t                 guard = 0;
+			std::array<std::uint8_t, 8> was{};  // its first `size` bytes as Prepare checked them: still so with every thread stopped
 		};
 
 		enum class Applied
 		{
 			kDone,
-			kBusy,    // a thread stood inside a moved prologue, or one could not be stopped: try again
-			kFailed,  // a page could not be made writable, or the game's threads could not be listed
+			kBusy,     // a thread stood inside a moved prologue, or one could not be stopped: try again
+			kChanged,  // a place's bytes changed since they were checked (another plugin patching it meanwhile): busyPatch
+			kFailed,   // a page could not be made writable, or the game's threads could not be listed
 		};
 
 		struct Outcome
 		{
 			Applied     applied = Applied::kFailed;
-			std::size_t busyPatch = SIZE_MAX;  // kBusy: the patch a thread stood in (SIZE_MAX: a thread not stopped, or a new one)
+			std::size_t busyPatch = SIZE_MAX;  // kBusy, kChanged: the patch (SIZE_MAX: a thread not stopped, or a new one)
 		};
 
 		// The game's threads, listed by the kernel into memory of our own (NtQuerySystemInformation): no allocation, no
@@ -328,6 +428,14 @@ namespace Trace
 				}
 			}
 			if (out.applied == Applied::kDone) {
+				for (std::size_t p = 0; p < a_patches.size(); ++p) {
+					if (std::memcmp(reinterpret_cast<const void*>(a_patches[p].at), a_patches[p].was.data(), a_patches[p].size) != 0) {
+						out = { Applied::kChanged, p };
+						break;
+					}
+				}
+			}
+			if (out.applied == Applied::kDone) {
 				for (const auto& patch : a_patches) {
 					std::memcpy(reinterpret_cast<void*>(patch.at), patch.bytes.data(), patch.size);
 					FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(patch.at), patch.size);
@@ -370,66 +478,140 @@ namespace Trace
 			}
 			state.unwound = RtlAddFunctionTable(entries, count, memory) != FALSE;
 			if (!state.unwound) {
-				host->Warn(std::format("EngineTrace: {}'s stub has no unwind data (RtlAddFunctionTable failed): stack walks stop at it", PROBES[a_i].name));
+				host->Warn(std::format("EngineTrace: {}'s stub has no unwind data (RtlAddFunctionTable failed): stack walks stop at it", NameOf(a_i)));
 			}
+		}
+
+		// Where a probe goes in and what its stub runs: Prepare's first half, per kind.
+		struct Site
+		{
+			std::uintptr_t                          at = 0;    // the place patched
+			std::uintptr_t                          next = 0;  // where the stub goes on
+			std::array<std::uint8_t, Stub::MAX_MOVED> moved{};
+			std::size_t                             movedSize = 0;
+			std::uint32_t                           ripDisps = 0;
+			std::size_t                             guard = 0;
+			std::string                             stacked;  // whose hook it goes in on top of
+		};
+
+		// An entry's or a wrap's start that isn't the game's bytes: another plugin's hook's jump, stacked on (the stub goes
+		// on where it went: Decode::StackOn), or a refusal naming what is there.
+		std::string StackOrRefuse(std::uintptr_t a_at, std::size_t a_show, Site& a_site)
+		{
+			std::array<std::uint8_t, 8> bytes{};
+			std::memcpy(bytes.data(), reinterpret_cast<const void*>(a_at), bytes.size());
+			const auto stacked = Decode::StackOn(bytes, a_at, ReadMemory);
+			if (!stacked) {
+				return std::format("it begins {}, not as 1.11.240 has it, nor with another plugin's jump (E9 or FF 25)",
+					Hex({ bytes.data(), (std::min)(a_show, bytes.size()) }));
+			}
+			if (!stacked->Ok()) {
+				return stacked->refused;
+			}
+			a_site.next = static_cast<std::uintptr_t>(stacked->target);
+			a_site.guard = stacked->replaced;
+			a_site.stacked = HookOwner(a_site.next);
+			return {};
+		}
+
+		// A built-in probe's place, checked against what 1.11.240 has there (or stacked on another plugin's hook found there).
+		std::string BuiltInSite(const Probes::Probe& a_probe, Site& a_site)
+		{
+			const auto image = ImageBase();
+			const REL::ID id{ a_probe.id };
+			const bool    offset = a_probe.kind == Kind::kCall || a_probe.kind == Kind::kWrap;  // the place is at + past the ID's function
+			if (static_cast<std::uint32_t>(id.offset()) != (offset ? a_probe.rva - a_probe.at : a_probe.rva)) {
+				return std::format("the Address Library puts ID {} at +{:X}, not where 1.11.240 has it", a_probe.id, id.offset());
+			}
+			const auto base = id.address();
+			switch (a_probe.kind) {
+			case Kind::kEntry:
+			case Kind::kWrap:
+				{
+					a_site.at = a_probe.kind == Kind::kWrap ? base + a_probe.at : base;
+					if (std::memcmp(reinterpret_cast<const void*>(a_site.at), a_probe.moved.data(), a_probe.movedSize) != 0) {
+						return StackOrRefuse(a_site.at, a_probe.movedSize, a_site);
+					}
+					std::memcpy(a_site.moved.data(), a_probe.moved.data(), a_probe.movedSize);
+					a_site.movedSize = a_probe.movedSize;
+					a_site.ripDisps = a_probe.ripDisp != 0 ? 1u << a_probe.ripDisp : 0u;
+					a_site.next = a_site.at + a_probe.movedSize;
+					a_site.guard = a_probe.movedSize;
+					return {};
+				}
+			case Kind::kCall:
+				{
+					// A call of the game's function, or of another module's code (another plugin's hook of the call: it
+					// called the game's function itself, so the stub calls it on). A call of another of the game's own
+					// functions is not 1.11.240's and is refused.
+					a_site.at = base + a_probe.at;
+					std::array<std::uint8_t, 5> bytes{};
+					std::memcpy(bytes.data(), reinterpret_cast<const void*>(a_site.at), bytes.size());
+					const auto target = Stub::CallTarget(bytes, a_site.at);
+					if (!target || (*target != image + a_probe.target && InImage(GetModuleHandleW(nullptr), *target))) {
+						return std::format("+{:X} holds {}, not 1.11.240's call of +{:X} nor a call of another module's hook", a_probe.rva, Hex(bytes), a_probe.target);
+					}
+					a_site.next = *target;
+					if (*target != image + a_probe.target) {
+						a_site.stacked = HookOwner(*target);
+					}
+					return {};
+				}
+			case Kind::kSlot:
+				{
+					// Likewise a slot: the game's function, or code outside the game's image (another plugin's hook,
+					// F4Multiplayer's Actor_Update one among them). Either order chains: the stub goes on to what it
+					// found, and a hook written after the stub goes on to the stub.
+					a_site.at = base + sizeof(void*) * a_probe.at;
+					const auto current = *reinterpret_cast<const std::uintptr_t*>(a_site.at);
+					if (current != image + a_probe.target && InImage(GetModuleHandleW(nullptr), current)) {
+						return std::format("slot 0x{:X} holds +{:X}, not 1.11.240's +{:X} nor another module's hook", a_probe.at, current - image, a_probe.target);
+					}
+					a_site.next = current;
+					if (current != image + a_probe.target) {
+						a_site.stacked = HookOwner(current);
+					}
+					return {};
+				}
+			case Kind::kMark:
+				return {};
+			}
+			return {};
+		}
+
+		// A picked probe's place: the function at its ID, planned by Decode (its first instructions, or another plugin's
+		// hook there to stack on).
+		std::string PickedSite(const Picks::Picked& a_picked, Site& a_site)
+		{
+			const auto plan = Decode::PlanEntry(GameImage(), a_picked.rva, ReadMemory);
+			if (!plan.Ok()) {
+				return plan.refused;
+			}
+			a_site.at = ImageBase() + a_picked.rva;
+			if (plan.Stacked()) {
+				a_site.next = static_cast<std::uintptr_t>(plan.target);
+				a_site.guard = plan.replaced;
+				a_site.stacked = HookOwner(a_site.next);
+				return {};
+			}
+			std::memcpy(a_site.moved.data(), plan.moved.data(), plan.size);
+			a_site.movedSize = plan.size;
+			a_site.ripDisps = plan.ripDisps;
+			a_site.next = a_site.at + plan.size;
+			a_site.guard = plan.size;
+			return {};
 		}
 
 		// Probe a_i's stub written and its patch made ready; or why not (1.11.240's bytes not there, no room, out of reach).
 		std::string Prepare(std::size_t a_i, Patch& a_patch)
 		{
-			const auto& probe = PROBES[a_i];
-			const auto  image = ImageBase();
-			const REL::ID id{ probe.id };
-			const bool    offset = probe.kind == Kind::kCall || probe.kind == Kind::kWrap;  // the place is at + past the ID's function
-			if (static_cast<std::uint32_t>(id.offset()) != (offset ? probe.rva - probe.at : probe.rva)) {
-				return std::format("the Address Library puts ID {} at +{:X}, not where 1.11.240 has it", probe.id, id.offset());
-			}
-			const auto base = id.address();
-			std::uintptr_t next = 0;
-			std::span<const std::uint8_t> moved;
-			Stub::Place place;
-			switch (probe.kind) {
-			case Kind::kEntry:
-			case Kind::kWrap:
-				{
-					const auto at = probe.kind == Kind::kWrap ? base + probe.at : base;
-					moved = { probe.moved.data(), probe.movedSize };
-					if (std::memcmp(reinterpret_cast<const void*>(at), moved.data(), moved.size()) != 0) {
-						return std::format("it begins {}, not as 1.11.240 has it (another plugin's hook?)", Hex({ reinterpret_cast<const std::uint8_t*>(at), moved.size() }));
-					}
-					next = at + moved.size();
-					place.movedFrom = at;
-					place.ripDisp = probe.ripDisp;
-					a_patch.at = at;
-					a_patch.guard = moved.size();
-					break;
-				}
-			case Kind::kCall:
-				{
-					const auto                  site = base + probe.at;
-					std::array<std::uint8_t, 5> bytes{};
-					std::memcpy(bytes.data(), reinterpret_cast<const void*>(site), bytes.size());
-					const auto target = Stub::CallTarget(bytes, site);
-					if (!target || *target != image + probe.target) {
-						return std::format("+{:X} holds {}, not 1.11.240's call of +{:X} (another plugin's hook?)", probe.rva, Hex(bytes), probe.target);
-					}
-					next = *target;
-					a_patch.at = site;
-					break;
-				}
-			case Kind::kSlot:
-				{
-					const auto slot = base + sizeof(void*) * probe.at;
-					const auto current = *reinterpret_cast<const std::uintptr_t*>(slot);
-					if (current != image + probe.target && !OursAt(current)) {
-						return std::format("slot 0x{:X} holds +{:X}, not 1.11.240's +{:X} nor this plugin's or F4Multiplayer's hook (another plugin's hook?)", probe.at, current - image, probe.target);
-					}
-					next = current;
-					a_patch.at = slot;
-					break;
-				}
-			case Kind::kMark:
+			const auto kind = a_i < COUNT ? PROBES[a_i].kind : Kind::kEntry;
+			if (kind == Kind::kMark) {
 				return {};
+			}
+			Site site;
+			if (auto why = a_i < COUNT ? BuiltInSite(PROBES[a_i], site) : PickedSite(picks.At(a_i - COUNT), site); !why.empty()) {
+				return why;
 			}
 
 			auto& state = states[a_i];
@@ -440,9 +622,9 @@ namespace Trace
 				state.stub = memory + memoryUsed;
 				memoryUsed += Stub::SIZE;
 			}
-			place.stub = state.stub;
+			const Stub::Place place{ .stub = state.stub, .movedFrom = site.at, .ripDisps = site.ripDisps };
 			const auto code = Stub::Build(static_cast<std::uint32_t>(a_i), reinterpret_cast<std::uintptr_t>(&recorder.on), reinterpret_cast<std::uintptr_t>(&Record),
-				moved, next, place, probe.kind == Kind::kWrap);
+				{ site.moved.data(), site.movedSize }, site.next, place, kind == Kind::kWrap);
 			if (!code) {
 				return "its stub can't be built here (a moved read out of reach)";
 			}
@@ -451,25 +633,45 @@ namespace Trace
 			Unwind(a_i, state.stub, *code);
 
 			a_patch.probe = a_i;
-			if (probe.kind == Kind::kSlot) {
+			a_patch.at = site.at;
+			a_patch.guard = site.guard;
+			state.stacked = site.stacked;
+			if (kind == Kind::kSlot) {
 				std::memcpy(a_patch.bytes.data(), &state.stub, sizeof(state.stub));
 				a_patch.size = sizeof(state.stub);
-				return {};
+			} else {
+				const auto branch = kind == Kind::kCall ? Stub::CallTo(a_patch.at, state.stub) : Stub::Jump(a_patch.at, state.stub);
+				if (!branch) {
+					return "the stub is out of a jump's reach";
+				}
+				std::memcpy(a_patch.bytes.data(), branch->data(), branch->size());
+				a_patch.size = branch->size();
 			}
-			const auto branch = probe.kind == Kind::kCall ? Stub::CallTo(a_patch.at, state.stub) : Stub::Jump(a_patch.at, state.stub);
-			if (!branch) {
-				return "the stub is out of a jump's reach";
-			}
-			std::memcpy(a_patch.bytes.data(), branch->data(), branch->size());
-			a_patch.size = branch->size();
+			std::memcpy(a_patch.was.data(), reinterpret_cast<const void*>(a_patch.at), a_patch.size);
 			return {};
 		}
 
 		void Refuse(std::size_t a_i, std::string a_why)
 		{
 			states[a_i].refused = std::move(a_why);
-			host->Warn(std::format("EngineTrace: {} refused: {}", PROBES[a_i].name, states[a_i].refused));
+			host->Warn(std::format("EngineTrace: {} refused: {}", NameOf(a_i), states[a_i].refused));
 		}
+
+		// The probes there are now: the built-in table's and the picked ones.
+		std::size_t Probed() { return COUNT + picks.Count(); }
+
+		// Where probe a_i is, as the lists show it: `id=N +RVA` (a mark: neither).
+		std::string WhereOf(std::size_t a_i)
+		{
+			if (a_i >= COUNT) {
+				const auto& p = picks.At(a_i - COUNT);
+				return std::format("id={} +{:X}", p.id, p.rva);
+			}
+			const auto& p = PROBES[a_i];
+			return p.kind == Kind::kMark ? std::string{ "mark" } : std::format("id={} +{:X}", p.id, p.rva);
+		}
+
+		std::string_view KindOf(std::size_t a_i) { return Probes::KindName(a_i < COUNT ? PROBES[a_i].kind : Kind::kEntry); }
 
 		// The probes not in yet, put in: each checked, then all patched at once. A probe a thread keeps standing in through
 		// PATCH_TRIES tries is refused by itself and the rest tried again. What was done, for the reply.
@@ -499,7 +701,7 @@ namespace Trace
 				if (state.in) {
 					continue;
 				}
-				if (PROBES[i].kind == Kind::kMark) {
+				if (i < COUNT && PROBES[i].kind == Kind::kMark) {
 					state.in = true;
 					continue;
 				}
@@ -519,23 +721,32 @@ namespace Trace
 					Sleep(1);
 				}
 				tries += round;
-				if (outcome.applied != Applied::kBusy || outcome.busyPatch >= patches.size()) {
+				if (outcome.applied == Applied::kChanged && outcome.busyPatch < patches.size()) {
+					Refuse(patches[outcome.busyPatch].probe, "its bytes changed between the check and the patch (another plugin patching it meanwhile?)");
+				} else if (outcome.applied == Applied::kBusy && outcome.busyPatch < patches.size()) {
+					Refuse(patches[outcome.busyPatch].probe, std::format("a thread stayed inside its first instructions through {} tries", PATCH_TRIES));
+				} else {
 					break;
 				}
-				Refuse(patches[outcome.busyPatch].probe, std::format("a thread stayed inside its first instructions through {} tries", PATCH_TRIES));
 				++refused;
 				patches.erase(patches.begin() + static_cast<std::ptrdiff_t>(outcome.busyPatch));
+				outcome = { Applied::kDone };
 			}
 			for (const auto& patch : patches) {
-				auto&       state = states[patch.probe];
-				const auto& probe = PROBES[patch.probe];
+				auto& state = states[patch.probe];
 				if (outcome.applied == Applied::kDone) {
 					state.in = true;
 					state.refused.clear();
-					host->Info(std::format("EngineTrace: {} put in ({} at +{:X}{})", probe.name, Probes::KindName(probe.kind), probe.rva,
-						probe.kind == Kind::kEntry || probe.kind == Kind::kWrap ? std::format(", {} bytes moved", probe.movedSize) :
-						probe.kind == Kind::kSlot                              ? std::format(", slot 0x{:X}", probe.at) :
-                                                                                 std::string{}));
+					const auto i = patch.probe;
+					std::string how;
+					if (!state.stacked.empty()) {
+						how = std::format(", stacked on {}", state.stacked);
+					} else if (i >= COUNT || PROBES[i].kind == Kind::kEntry || PROBES[i].kind == Kind::kWrap) {
+						how = std::format(", {} bytes moved", patch.guard);
+					} else if (PROBES[i].kind == Kind::kSlot) {
+						how = std::format(", slot 0x{:X}", PROBES[i].at);
+					}
+					host->Info(std::format("EngineTrace: {} put in ({} {}{})", NameOf(i), KindOf(i), WhereOf(i), how));
 				} else {
 					Refuse(patch.probe, outcome.applied == Applied::kBusy ? std::format("a thread of the game could not be stopped, or kept starting, through {} tries", PATCH_TRIES) :
 					                                                        "its page could not be made writable, or the game's threads could not be listed");
@@ -559,15 +770,17 @@ namespace Trace
 
 		std::string Status()
 		{
-			std::size_t in = 0, selected = 0, refused = 0;
-			for (std::size_t i = 0; i < COUNT; ++i) {
+			std::size_t in = 0, selected = 0, refused = 0, stacked = 0;
+			for (std::size_t i = 0; i < Probed(); ++i) {
 				in += states[i].in;
 				selected += states[i].in && recorder.Selected(i);
 				refused += !states[i].in && !states[i].refused.empty();
+				stacked += states[i].in && !states[i].stacked.empty();
 			}
 			const auto ring = recorder.GetRing();
-			return std::format("enginetrace={} selected={} in={} refused={} of={} filter={} ring={}/{} dropped={} lost={} frame={}", recorder.on.load() ? "on" : "off", selected, in, refused,
-				COUNT, recorder.filter.Describe(), ring ? ring->Written() - ring->Dropped() : 0, ring ? ring->Capacity() : 0, ring ? ring->Dropped() : 0, ring ? ring->Lost() : 0, Frame32());
+			return std::format("enginetrace={} selected={} in={} refused={} stacked={} of={} picked={} filter={} ring={}/{} dropped={} lost={} frame={}", recorder.on.load() ? "on" : "off",
+				selected, in, refused, stacked, Probed(), picks.Count(), recorder.filter.Describe(), ring ? ring->Written() - ring->Dropped() : 0, ring ? ring->Capacity() : 0,
+				ring ? ring->Dropped() : 0, ring ? ring->Lost() : 0, Frame32());
 		}
 
 		std::string Dump()
@@ -575,26 +788,33 @@ namespace Trace
 			const auto rows = recorder.Rows();
 			const auto byProbe = RowsByProbe(rows);
 			host->Info(std::format("EngineTrace: dump at frame {}: {}", Frame32(), Status()));
-			for (std::size_t i = 0; i < COUNT; ++i) {
-				host->Info(Line(PROBES[i].name, StateOf(i), recorder.Read(i), byProbe[i]));
+			for (std::size_t i = 0; i < Probed(); ++i) {
+				host->Info(Line(NameOf(i), StateOf(i), recorder.Read(i), byProbe[i]));
 			}
 			std::vector<std::string> lines;
 			lines.reserve(rows.size() + 1);
 			lines.emplace_back(CSV_HEADER);
 			for (const auto& row : rows) {
-				lines.push_back(CsvRow(row));
+				lines.push_back(CsvRow(row, NameOf(row.probe)));
 			}
 			const auto csvName = std::format("{}.csv", RECEIVER);  // beside the log, named as it is
 			const bool written = host->WriteRows(csvName, lines);
 			host->Info(written ? std::format("EngineTrace: {} ring rows written to {}", rows.size(), csvName) : std::format("EngineTrace: {} could not be written", csvName));
 			host->Flush();
-			return written ? std::format("dumped {} probes, {} ring rows -> {}", COUNT, rows.size(), csvName)
-			               : std::format("dumped {} probes; the ring's {} rows not written ({} could not be opened)", COUNT, rows.size(), csvName);
+			return written ? std::format("dumped {} probes, {} ring rows -> {}", Probed(), rows.size(), csvName)
+			               : std::format("dumped {} probes; the ring's {} rows not written ({} could not be opened)", Probed(), rows.size(), csvName);
 		}
 
-		std::vector<std::string_view> Words(std::string_view a_args)
+		// The words of a command, and where each begins (a probe list is the rest of the line: `on a, b` and `on a,b` alike).
+		struct Word
 		{
-			std::vector<std::string_view> out;
+			std::string_view text;
+			std::string_view rest;  // this word and all after it
+		};
+
+		std::vector<Word> Words(std::string_view a_args)
+		{
+			std::vector<Word> out;
 			while (!a_args.empty()) {
 				const auto start = a_args.find_first_not_of(' ');
 				if (start == std::string_view::npos) {
@@ -602,35 +822,107 @@ namespace Trace
 				}
 				a_args.remove_prefix(start);
 				const auto end = a_args.find(' ');
-				out.push_back(a_args.substr(0, end));
+				out.push_back({ a_args.substr(0, end), a_args });
 				a_args.remove_prefix(end == std::string_view::npos ? a_args.size() : end);
 			}
 			return out;
 		}
 
-		std::optional<std::vector<std::size_t>> ProbeList(std::string_view a_text, std::string& a_error)
+		// The local names file, read the first time a word isn't a probe's or CommonLibF4's name (Picks::LocalNames).
+		void ReadLocalNames()
+		{
+			if (localRead) {
+				return;
+			}
+			localRead = true;
+			if (const auto text = host->ReadBeside(LocalNamesFile())) {
+				localNames.Load(*text);
+				host->Info(std::format("EngineTrace: {} names from {}", localNames.Size(), LocalNamesFile()));
+			}
+		}
+
+		// A probe a word names: a built-in one, a picked one (by its name or ID), or, with a_pick, a function newly picked
+		// by Address Library ID or name (Picks::Resolve). Nothing, and a_why says why, else.
+		std::optional<std::size_t> FindProbe(std::string_view a_word, bool a_pick, std::string& a_why)
+		{
+			if (const auto i = Probes::Find(a_word); i < COUNT) {
+				return i;
+			}
+			if (const auto k = picks.FindName(a_word)) {
+				return COUNT + *k;
+			}
+			if (const auto id = Names::ParseId(a_word.starts_with("ID_") ? a_word.substr(3) : a_word)) {
+				if (const auto k = picks.FindId(*id)) {
+					return COUNT + *k;
+				}
+			}
+			if (!a_pick) {
+				a_why = std::format("no probe {} (enginetrace list)", a_word);
+				return std::nullopt;
+			}
+			ReadLocalNames();
+			const auto resolved = Picks::Resolve(a_word, Names::COMMONLIB, localNames, LocalNamesFile());
+			if (!resolved.error.empty()) {
+				a_why = resolved.error;
+				return std::nullopt;
+			}
+			if (resolved.builtin < COUNT) {
+				return resolved.builtin;
+			}
+			const auto id = *resolved.id;
+			if (const auto k = picks.FindId(id)) {
+				return COUNT + *k;
+			}
+			const auto rva = OffsetOf(id);
+			if (!rva) {
+				a_why = std::format("ID {} is not in the Address Library", id);
+				return std::nullopt;
+			}
+			// The function a built-in entry probe already covers: that probe (one patch per place).
+			for (std::size_t i = 0; i < COUNT; ++i) {
+				if (PROBES[i].kind == Kind::kEntry && PROBES[i].rva == *rva) {
+					return i;
+				}
+			}
+			for (std::size_t k = 0; k < picks.Count(); ++k) {
+				if (picks.At(k).rva == *rva) {
+					return COUNT + k;
+				}
+			}
+			const auto k = picks.Add({ .id = id, .rva = *rva, .name = resolved.name, .source = resolved.source });
+			if (!k) {
+				a_why = std::format("no room for another picked probe ({} at most)", Probes::MAX_PICKED);
+				return std::nullopt;
+			}
+			host->Info(std::format("EngineTrace: {} picked: id={} +{:X}{}", resolved.name, id, *rva, resolved.source.empty() ? std::string{} : std::format(" (name from {})", resolved.source)));
+			return COUNT + *k;
+		}
+
+		std::optional<std::vector<std::size_t>> ProbeList(std::string_view a_text, bool a_pick, std::string& a_error)
 		{
 			std::string bad;
-			auto        list = ParseProbes(a_text, &bad);
+			auto        list = ParseProbes(
+                a_text, Probed(), [&](std::string_view a_word, std::string& a_why) { return FindProbe(a_word, a_pick, a_why); }, &bad);
 			if (!list) {
-				a_error = bad.empty() ? "error: no probe named" : std::format("error: no probe {} (enginetrace list)", bad);
+				a_error = bad.empty() ? "error: no probe named" : std::format("error: {}", bad);
 			}
 			return list;
 		}
 
 		std::uint16_t Index(std::string_view a_name, std::string& a_error)
 		{
-			const auto i = Probes::Find(a_name);
-			if (i == COUNT && a_error.empty()) {
-				a_error = std::format("error: no probe {} (enginetrace list)", a_name);
+			std::string why;
+			const auto  i = FindProbe(a_name, false, why);
+			if (!i && a_error.empty()) {
+				a_error = std::format("error: {}", why);
 			}
-			return static_cast<std::uint16_t>(i);
+			return static_cast<std::uint16_t>(i.value_or(CAPACITY));
 		}
 
 		std::string On(std::string_view a_list)
 		{
 			std::string error;
-			const auto  list = ProbeList(a_list.empty() ? std::string_view{ "all" } : a_list, error);
+			const auto  list = ProbeList(a_list.empty() ? std::string_view{ "all" } : a_list, true, error);
 			if (!list) {
 				return error;
 			}
@@ -644,8 +936,25 @@ namespace Trace
 			return std::format("{} {}", put, Status());
 		}
 
+		// `list`: each probe's name, kind, ID and place, and state; why a refused one was, and whose hook a stacked one is on.
+		std::string List()
+		{
+			std::string out;
+			for (std::size_t i = 0; i < Probed(); ++i) {
+				const auto& state = states[i];
+				std::string note;
+				if (!state.in && !state.refused.empty()) {
+					note = std::format(" ({})", state.refused);
+				} else if (state.in && !state.stacked.empty()) {
+					note = std::format(" (stacked on {})", state.stacked);
+				}
+				out += std::format("{}{} {} {} {}{}{}", out.empty() ? "" : "; ", NameOf(i), KindOf(i), WhereOf(i), StateOf(i), note, recorder.Ordered(i) ? " ordered" : "");
+			}
+			return out;
+		}
+
 		constexpr std::string_view USAGE =
-			"error: usage: enginetrace [status] | on [probe,...|all] | off | dump | clear | list | only <formid>|players|all | ring <probe,...|all|default|none> | "
+			"error: usage: enginetrace [status] | on [probe, ID or name,...|all] | off | dump | clear | list | only <formid>|players|all | ring <probe,...|all|default|none> | "
 			"order <a> <b> [same] | between <span> <probe,...>";
 	}
 
@@ -666,9 +975,9 @@ namespace Trace
 		}
 		nextStatus = now + STATUS_EVERY;
 		std::string calls;
-		for (std::size_t i = 0; i < COUNT; ++i) {
+		for (std::size_t i = 0; i < Probed(); ++i) {
 			if (states[i].in && recorder.Selected(i)) {
-				calls += std::format(" {}={}", PROBES[i].name, recorder.Read(i).calls);
+				calls += std::format(" {}={}", NameOf(i), recorder.Read(i).calls);
 			}
 		}
 		host->Info(std::format("EngineTrace: on at frame {}, filter {}, calls:{}", Frame32(), recorder.filter.Describe(), calls));
@@ -707,12 +1016,13 @@ namespace Trace
 			return "error: the trace has no host (Trace::Init)";
 		}
 		const auto words = Words(a_args);
-		const auto verb = words.empty() ? std::string_view{ "status" } : words[0];
+		const auto verb = words.empty() ? std::string_view{ "status" } : words[0].text;
+		const auto rest = [&](std::size_t a_from) { return words.size() > a_from ? words[a_from].rest : std::string_view{}; };
 		if (verb == "status" && words.size() <= 1) {
 			return Status();
 		}
-		if (verb == "on" && words.size() <= 2) {
-			return On(words.size() == 2 ? words[1] : std::string_view{});
+		if (verb == "on") {
+			return On(rest(1));
 		}
 		if (verb == "off" && words.size() == 1) {
 			recorder.on.store(0);
@@ -729,33 +1039,28 @@ namespace Trace
 			return Status();
 		}
 		if (verb == "list" && words.size() == 1) {
-			std::string out;
-			for (std::size_t i = 0; i < COUNT; ++i) {
-				const auto& p = PROBES[i];
-				out += std::format("{}{} {} +{:X} {}{}", out.empty() ? "" : "; ", p.name, Probes::KindName(p.kind), p.rva, StateOf(i), recorder.Ordered(i) ? " ordered" : "");
-			}
-			return out;
+			return List();
 		}
 		if (verb == "only" && words.size() == 2) {
-			if (words[1] == "all") {
+			if (words[1].text == "all") {
 				recorder.filter.All();
-			} else if (words[1] == "players") {
+			} else if (words[1].text == "players") {
 				recorder.filter.Players();
-			} else if (const auto id = ParseFormId(words[1])) {
+			} else if (const auto id = ParseFormId(words[1].text)) {
 				recorder.filter.Only(*id);
 			} else {
 				return "error: usage: enginetrace only <formid>|players|all";
 			}
 			return Status();
 		}
-		if (verb == "ring" && words.size() == 2) {
-			if (words[1] == "default" || words[1] == "none") {
-				for (std::size_t i = 0; i < COUNT; ++i) {
-					recorder.Order(i, words[1] == "default" && PROBES[i].ordered);
+		if (verb == "ring" && words.size() >= 2) {
+			if (words.size() == 2 && (words[1].text == "default" || words[1].text == "none")) {
+				for (std::size_t i = 0; i < Probed(); ++i) {
+					recorder.Order(i, words[1].text == "default" && i < COUNT && PROBES[i].ordered);
 				}
 			} else {
 				std::string error;
-				const auto  list = ProbeList(words[1], error);
+				const auto  list = ProbeList(rest(1), false, error);
 				if (!list) {
 					return error;
 				}
@@ -765,30 +1070,30 @@ namespace Trace
 			}
 			return Status();
 		}
-		if (verb == "order" && (words.size() == 3 || (words.size() == 4 && words[3] == "same"))) {
+		if (verb == "order" && (words.size() == 3 || (words.size() == 4 && words[3].text == "same"))) {
 			std::string error;
-			const auto  a = Index(words[1], error);
-			const auto  b = Index(words[2], error);
+			const auto  a = Index(words[1].text, error);
+			const auto  b = Index(words[2].text, error);
 			if (!error.empty()) {
 				return error;
 			}
 			const auto taken = recorder.Take();
 			const bool same = words.size() == 4;
-			return Trace::Describe(Order(taken.rows, a, b, same), words[1], words[2], same, taken.evidence);
+			return Trace::Describe(Order(taken.rows, a, b, same), words[1].text, words[2].text, same, taken.evidence);
 		}
-		if (verb == "between" && words.size() == 3) {
+		if (verb == "between" && words.size() >= 3) {
 			std::string error;
-			const auto  span = Index(words[1], error);
-			const auto  inside = ProbeList(words[2], error);
+			const auto  span = Index(words[1].text, error);
+			const auto  inside = ProbeList(rest(2), false, error);
 			if (!error.empty() || !inside) {
 				return error;
 			}
-			const auto& probe = PROBES[span];
-			if (probe.kind != Kind::kWrap && !(probe.kind == Kind::kMark && probe.mark == MarkId::kFrame)) {
-				return std::format("error: {} has no begin and end rows (a wrap probe, or f4mp_frame)", probe.name);
+			if (span >= COUNT || (PROBES[span].kind != Kind::kWrap && !(PROBES[span].kind == Kind::kMark && PROBES[span].mark == MarkId::kFrame))) {
+				return std::format("error: {} has no begin and end rows (a wrap probe, or f4mp_frame)", words[1].text);
 			}
 			const auto taken = recorder.Take();
-			return Trace::Describe(Inside(taken.rows, span, *inside), words[1], taken.evidence);
+			const auto between = Inside(taken.rows, span, *inside);
+			return Trace::Describe(between, words[1].text, between.firstProbe ? NameOf(*between.firstProbe) : std::string_view{}, taken.evidence);
 		}
 		return std::string{ USAGE };
 	}

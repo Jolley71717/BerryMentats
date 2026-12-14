@@ -16,8 +16,9 @@ A fan-made tool, not affiliated with or endorsed by Bethesda.
 
 - Fallout 4 1.11.240 (F4SE loads the plugin on no other version), F4SE for it, and the Address Library for F4SE
   plugins.
-- Every place a probe patches is checked against 1.11.240's own code first: a place another plugin has changed is
-  refused with a line in the log, never patched.
+- Every place a probe patches is checked first: a built-in probe's against 1.11.240's own bytes, a function picked by
+  ID by decoding its code. A place another plugin has hooked with a jump is stacked on (their hook still runs);
+  anything else is refused with a line in the log, never patched.
 
 ## Using it
 
@@ -30,9 +31,13 @@ Copy the plugin's DLL into `Data\F4SE\Plugins`. Installing it patches nothing by
 - **The ini** (optional): a file beside the DLL with the DLL's name and `.ini`, with
   ```ini
   [Trace]
-  sProbes = Actor_Reset3D,Actor_Reset3DRun,JobList_MainStep
+  sProbes = Actor_Reset3D, 2200919, Actor::Reset3D
   ```
-  puts those probes in at the first frame after the game's data is loaded, so a run counts from the main menu on.
+  puts those probes in at the first frame after the game's data is loaded, so a run counts from the main menu on. A
+  word is a built-in probe, any game function by its Address Library ID, or a function by the name CommonLibF4 gives
+  it (930 of them ship in the plugin). The console's `enginetrace on` takes the same words.
+- **Your own names** (optional): `BerryMentats-names.tsv` beside the DLL, one `ID<TAB>name` a line (or a header line
+  naming `id` and `name` columns), names the IDs CommonLibF4 doesn't. It is yours: the plugin never ships one.
 - **The log**: F4SE's log folder, `Documents\My Games\Fallout4\F4SE`, a `.log` named as the plugin. While recording, a
   line every 10 seconds gives each probe's calls; `enginetrace dump` writes one line per probe, such as
   `EngineTrace: Actor_Reset3D on calls=12 main=10 other=2 threads=2 frames=4501-4620 filtered=0 ring=12`, and the
@@ -44,8 +49,12 @@ test plan asserts, the marks and how the plugin is built.
 
 ## Known issues
 
-- `TaskQueue_Drain` is refused when another plugin already detours the start of that function (most likely F4SE
-  itself): its first bytes are not the game's, so the probe is never put in.
+- Probes picked by ID and stacking on other plugins' hooks are new and not yet tested in a game. `TaskQueue_Drain`,
+  which F4SE hooks, was refused before them and is now stacked on F4SE's hook.
+- A leaf function (one with no unwind data in the exe, such as `JobList_Wait`'s) can't be picked by ID: the exe gives
+  no end to check its code against. The built-in table probes the ones read by hand.
+- A picked function's own code is checked for jumps back into its first bytes; another function's jumps into them are
+  not (compiled code has no reason to, but hand-written code could).
 - `JobList_MainStep` runs on one of the game's job threads, not the main thread, so `enginetrace between
   JobList_MainStep ...` finds no spans on the main thread (`spans=0`, `offMain` above 0, verdict `empty`).
 - `enginetrace on all` with the default ring loses rows over a long scene: the busiest ordered probes fill the ring, and
@@ -55,8 +64,6 @@ test plan asserts, the marks and how the plugin is built.
 
 Ideas for after the first version, not promises:
 
-- Probes from the ini by Address Library ID or CommonLibF4 name, not only the compiled-in table.
-- Stacking on other plugins' hooks rather than refusing a place another plugin has changed.
 - "What ran while I did that": one-shot coverage of every function in the game's .pdata.
 - "What does mod X touch": the game's code in memory compared with the exe on disk.
 - A timeline export for Chrome's trace viewer and Perfetto.
@@ -70,3 +77,12 @@ CONTRIBUTING.md: Visual Studio 2022, xmake, `xmake build`, and the unit tests (t
 tests). AGENTS.md holds the project's rules for every contributor and every AI agent.
 
 Licensed under the GPL v3 with the modding exception in EXCEPTIONS.
+
+Built with others' code:
+
+- [CommonLibF4](https://github.com/libxse/commonlibf4) (`lib/commonlibf4`), GPL-3.0-or-later with the Modding
+  Exception and the GPL-3.0 Linking Exception. The shipped table of function names (`src/trace/CommonLibNames.h`) is
+  generated from its headers by `tools/names.lua` and carries the same license.
+- [Zydis](https://github.com/zyantific/zydis) and [Zycore](https://github.com/zyantific/zycore-c) (`lib/zydis`), MIT:
+  the x64 decoder that checks a function's first instructions before a probe moves them. A binary release carries
+  their license texts (`lib/zydis/LICENSE`, `lib/zydis/dependencies/zycore/LICENSE`).

@@ -31,7 +31,7 @@ namespace Trace::Stub
 {
 	inline constexpr std::size_t SIZE = 256;  // each stub's room in the trace's memory (a wrap's is about 220 bytes)
 	inline constexpr std::size_t JUMP_SIZE = 5;  // the E9/E8 rel32 written at the probed place
-	inline constexpr std::size_t MAX_MOVED = 16;
+	inline constexpr std::size_t MAX_MOVED = 24;  // four bytes short of the jump, then one instruction of up to 15 (Decode::MAX_MOVED)
 
 	struct Code
 	{
@@ -132,7 +132,7 @@ namespace Trace::Stub
 	{
 		std::uintptr_t stub = 0;
 		std::uintptr_t movedFrom = 0;
-		std::size_t    ripDisp = 0;  // where in the moved bytes its disp32 is; 0: none
+		std::uint32_t  ripDisps = 0;  // bit k set: a rip-relative disp32 at moved byte k (k > 0: an opcode comes first)
 	};
 
 	// The probe number a wrap's stub passes as it returns (Record's a_probe | EXIT): Record writes the row with extra 1.
@@ -155,8 +155,13 @@ namespace Trace::Stub
 	constexpr std::optional<Code> Build(std::uint32_t a_probe, std::uintptr_t a_on, std::uintptr_t a_record, std::span<const std::uint8_t> a_moved, std::uintptr_t a_next,
 		const Place& a_place = {}, bool a_wrap = false)
 	{
-		if (a_moved.size() > MAX_MOVED || (a_place.ripDisp != 0 && a_place.ripDisp + 4 > a_moved.size())) {
+		if (a_moved.size() > MAX_MOVED || (a_place.ripDisps & 1u) != 0) {
 			return std::nullopt;
+		}
+		for (std::size_t k = 0; k < 32; ++k) {
+			if ((a_place.ripDisps >> k & 1u) != 0 && k + 4 > a_moved.size()) {
+				return std::nullopt;
+			}
 		}
 		detail::Writer w;
 		// Off: rax is saved around the flag's read; cmp sets flags only, which no function takes as an argument.
@@ -200,17 +205,20 @@ namespace Trace::Stub
 		for (const auto b : a_moved) {
 			w.Byte(b);
 		}
-		if (a_place.ripDisp != 0) {
+		for (std::size_t k = 1; k + 4 <= a_moved.size(); ++k) {
+			if ((a_place.ripDisps >> k & 1u) == 0) {
+				continue;
+			}
 			// The instruction reads [its own end + disp]: from the stub, the same place is (movedFrom - stub's copy) further.
 			const auto& b = a_moved;
-			const auto  disp = static_cast<std::int32_t>(static_cast<std::uint32_t>(b[a_place.ripDisp]) | (static_cast<std::uint32_t>(b[a_place.ripDisp + 1]) << 8) |
-                                                        (static_cast<std::uint32_t>(b[a_place.ripDisp + 2]) << 16) | (static_cast<std::uint32_t>(b[a_place.ripDisp + 3]) << 24));
+			const auto  disp = static_cast<std::int32_t>(static_cast<std::uint32_t>(b[k]) | (static_cast<std::uint32_t>(b[k + 1]) << 8) |
+                                                        (static_cast<std::uint32_t>(b[k + 2]) << 16) | (static_cast<std::uint32_t>(b[k + 3]) << 24));
 			const auto  shift = static_cast<std::int64_t>(a_place.movedFrom) - static_cast<std::int64_t>(a_place.stub + movedAt);
 			const auto  moved = static_cast<std::int64_t>(disp) + shift;
 			if (moved < INT32_MIN || moved > INT32_MAX) {
 				return std::nullopt;
 			}
-			w.Patch32(movedAt + a_place.ripDisp, static_cast<std::uint32_t>(static_cast<std::int32_t>(moved)));
+			w.Patch32(movedAt + k, static_cast<std::uint32_t>(static_cast<std::int32_t>(moved)));
 		}
 		if (!a_wrap) {
 			w.Put({ 0xFF, 0x25, 0x00, 0x00, 0x00, 0x00 });  // jmp qword ptr [rip+0]
