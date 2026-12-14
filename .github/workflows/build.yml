@@ -8,8 +8,10 @@
 # and the log prints the DLL's and the PDB's sha256 (BUILD-HASH lines), which the rig checks before a build goes on.
 # One cache, in a narrow form: xmake's packages and compile cache, saved and restored by this workflow only, keyed to
 # this workflow. GitHub keeps a cache in the scope of the branch whose run saved it; a run restores from its own
-# branch's scope and main's only. This workflow never runs on main or vet-runner, so main's scope stays empty (vet.yml
-# fails a vet if it isn't) and only the owner's own pushes to a branch ever restore what that branch's builds wrote.
+# branch's scope and main's only. Only a push's run uses it: a push never runs this on main or vet-runner, while a run
+# by hand takes the ref it is started from (main, unless --ref says otherwise) as its scope, so a cache it saved would
+# land in main's. So main's scope stays empty (vet.yml fails a vet if it isn't) and only the owner's own pushes to a
+# branch ever restore what that branch's builds wrote; a run by hand builds without it.
 # Every other workflow is cache-free. (The repository is private on the free plan: Windows minutes count double, and the
 # cache saves the commonlibf4 and spdlog builds on every push after a branch's first.)
 name: Build
@@ -82,9 +84,9 @@ jobs:
       - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a  # v1.2.5
         with:
           xmake-version: '3.1.1'
-          package-cache: true
+          package-cache: ${{ github.event_name == 'push' }}
           package-cache-key: build-yml-windows
-          build-cache: true
+          build-cache: ${{ github.event_name == 'push' }}
           build-cache-key: build-yml-windows
 
       - name: Configure
