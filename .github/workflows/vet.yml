@@ -222,12 +222,14 @@ jobs:
           name: vet-pr${{ needs.inspect.outputs.pr }}-${{ needs.inspect.outputs.short }}-bundle
           path: ${{ runner.temp }}/bundle
 
-      # The submodules come from their own public repositories, as a checkout would fetch them.
+      # The submodules come from their own public repositories, as a checkout would fetch them. The bundle's one ref is
+      # refs/vet/head, which `git clone` would leave out (it takes only branches and tags): fetched by name instead.
       - name: Check out the PR's head from the bundle
         shell: bash
         run: |
           set -euo pipefail
-          git clone -q --no-checkout "$RUNNER_TEMP/bundle/pr.bundle" pr
+          git init -q pr
+          git -C pr fetch -q --no-tags "$RUNNER_TEMP/bundle/pr.bundle" refs/vet/head:refs/vet/head
           git -C pr -c advice.detachedHead=false checkout -q --detach "$SHA"
           got=$(git -C pr rev-parse HEAD)
           [ "$got" = "$SHA" ] || { echo "::error::checked out $got, not $SHA"; exit 1; }
