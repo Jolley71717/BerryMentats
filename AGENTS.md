@@ -26,11 +26,15 @@ and ask. They are F4Multiplayer's rules, adapted: the two projects share a maint
 
 ### Releases
 
-- None yet, and nothing on Nexus, until the maintainer decides there will be. Don't make a tag, a GitHub release or a
-  package workflow without that decision.
-- When there are releases, F4Multiplayer's rule applies: a GitHub pre-release `vX.Y.Z-rcN` first, then the test the
-  release process sets for that rc's zip (the zip's DLL, not a rebuild), and only then the release. Release notes go to
+- The maintainer has decided there will be releases (docs/RELEASING.md has the commands). F4Multiplayer's rule applies:
+  a GitHub pre-release `vX.Y.Z-rcN` first (packaged by `package.yml`), then the test of that rc's zip (the zip's DLL,
+  tested in the game, not a rebuild), and only then the release. Release notes go to
   the maintainer before anything is published, and hold no issue-tracker ids or internal tooling.
+- Nexus uploads go only through `nexus-upload.yml`, never by hand in the browser, right after the GitHub release. The
+  one exception is the first file: the upload action can only add a version to a file that already exists, so that one
+  is uploaded by hand once on the mod's Files page, and its file ID and the mod's API ID then go into the repository
+  variables `NEXUS_FILE_ID` and `NEXUS_MOD_ID`. A release candidate never goes to Nexus.
+- Don't tag, release or run either workflow unless the maintainer asked for that release.
 
 ### Secrets, privacy and other people
 
