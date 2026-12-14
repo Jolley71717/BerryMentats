@@ -82,7 +82,8 @@ flight from before it can't land in the cleared ring.
 
 ## The command
 
-Type it in the game's console (the `~` key): `enginetrace <verb> ...`. The reply is printed in the console, one line
+Type it in the game's console (the `~` key): `enginetrace <verb> ...`, or `bm <verb> ...` for short (left off, and the
+log says so, when another command already answers to `bm`). The reply is printed in the console, one line
 per `; `-separated part, and written to the log as `enginetrace: <reply>`. It runs on the main thread, from the
 console's own queue (src/plugin/Console.cpp says how the game runs a console line).
 
@@ -210,6 +211,9 @@ during the scene shows `dropped=` climbing if not. Every dump line is one regex 
   F4Multiplayer hooks the call before it (+C34794) and another place in OnIdle, never this one.
 - The console command takes the place of `GameComment` (or `BetaComment`), commands the release game left doing nothing
   (their execute functions, +5F0170 and +5F0160, are `mov al,1; ret`), after checking the entry is still the game's.
+  Its short name `bm` is set only when no script function or console command already has that name or short name: the
+  game looks a line's first word up with +5BBE00 (ID 2204359), table by table, name or short name, and the first match
+  wins.
 - The unit tests (`tests/`) cover the core's game-free headers (the probe table, stubs run as machine code on Windows,
   the recorder, the ring, the verdicts, the dump's format) and the plugin's text handling. Anything that touches the
   game is only tested in a game.

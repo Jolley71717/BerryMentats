@@ -27,7 +27,7 @@ namespace Trace
 	// The plugin's name, and the one place it is spelled in the C++: F4SE's name for the plugin (xmake.lua's NAME, which a
 	// test holds equal to this), the receiver a sender's Dispatch names, and the name of its log and its rows file. A
 	// rename changes it here and in xmake.lua, and every sender's copy of this header with it.
-	inline constexpr std::string_view RECEIVER = "EngineTrace";
+	inline constexpr std::string_view RECEIVER = "BerryMentats";
 
 	inline constexpr std::uint32_t    MARK_MESSAGE = 0x4B4D5254;  // "TRMK"
 	inline constexpr std::uint32_t    MARK_VERSION = 1;

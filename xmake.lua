@@ -1,7 +1,7 @@
 -- The plugin's name: the DLL (NAME.dll), its ini beside it (NAME.ini), F4SE's name for it, and with it its log and its
 -- rows file. src/trace/Mark.h's RECEIVER spells it for the C++ and a unit test holds the two equal: a rename changes
 -- both, and the README's title.
-local NAME = "EngineTrace"
+local NAME = "BerryMentats"
 
 -- the C/C++ runtime is linked statically (/MT, /MTd in debug) into every target and every package (spdlog, CommonLibF4):
 -- a player's PC then needs no Visual C++ Redistributable newer than the game's. Set before the includes so CommonLibF4's

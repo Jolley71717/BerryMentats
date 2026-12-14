@@ -1,11 +1,16 @@
-# EngineTrace
+# Berry Mentats
 
-An F4SE plugin for Fallout 4 that probes the game's own functions and records their calls: how many, in what order,
-on which threads. It began as the engine trace of the F4Multiplayer mod (`src/trace` there) and is now a plugin of its
-own, for anyone who wants to see what the engine actually runs rather than infer it from a decompile.
+*Boost your Intelligence and see what's really alive inside your game.*
+
+One dose and the walls go thin: the engine's own functions light up as they run, with how often, in what order and
+on which threads. An F4SE plugin for Fallout 4 that probes the game's code and records its calls. It began as the
+engine trace of the F4Multiplayer mod (`src/trace` there) and is now a plugin of its own, for anyone who wants to see
+what the engine actually runs rather than infer it from a decompile.
 
 It is a developer's tool. There is no release yet: build it from source (CONTRIBUTING.md). It has not yet been tested
 in a game as a plugin of its own.
+
+A fan-made tool, not affiliated with or endorsed by Bethesda.
 
 ## What it needs
 
@@ -20,7 +25,8 @@ Copy the plugin's DLL into `Data\F4SE\Plugins`. Installing it patches nothing by
 
 - **The console** (`~`): `enginetrace on Actor_Reset3D,JobList_MainStep` puts those probes in and records;
   `enginetrace status`, `off`, `dump`, `clear`, `list`, `only`, `ring`, `order` and `between` do the rest. The reply is
-  printed in the console and written to the log. `enginetrace list` names every probe.
+  printed in the console and written to the log. `enginetrace list` names every probe. `bm` is short for
+  `enginetrace` (`bm status`), unless another command already answers to it.
 - **The ini** (optional): a file beside the DLL with the DLL's name and `.ini`, with
   ```ini
   [Trace]
@@ -44,6 +50,19 @@ test plan asserts, the marks and how the plugin is built.
   JobList_MainStep ...` finds no spans on the main thread (`spans=0`, `offMain` above 0, verdict `empty`).
 - `enginetrace on all` with the default ring loses rows over a long scene: the busiest ordered probes fill the ring, and
   `status` shows `dropped=` climbing. Name only the probes a scene needs, or narrow the ring with `enginetrace ring`.
+
+## Roadmap
+
+Ideas for after the first version, not promises:
+
+- Probes from the ini by Address Library ID or CommonLibF4 name, not only the compiled-in table.
+- Stacking on other plugins' hooks rather than refusing a place another plugin has changed.
+- "What ran while I did that": one-shot coverage of every function in the game's .pdata.
+- "What does mod X touch": the game's code in memory compared with the exe on disk.
+- A timeline export for Chrome's trace viewer and Perfetto.
+- A crash flight recorder: the last calls before a crash, in the log.
+- Marks from Papyrus scripts.
+- Class-wide probes from RTTI: every override of a virtual function at once.
 
 ## Building and contributing
 

@@ -25,12 +25,17 @@
 //   never an error. So a command with no parameters gets the whole line, as typed, in a_script->text when it runs.
 // - GameComment (+5F0170) and BetaComment (+5F0160) do nothing: each is `mov al,1; ret` (B0 01 C3), a developer's note
 //   the release game dropped. Ours takes one's entry, checked first to still be the game's own.
+// - The word that starts a line is looked up by +5BBE00 (ID 2204359): the script keywords (+2EE9BF0: Begin, End and the
+//   like), then ScriptFunctions (+2EEA120), then the console's table, each entry by its name (+0x0) or its short name
+//   (+0x8), case-insensitively; the first match wins. So `bm`, the short name, works only while no command before ours
+//   has that name or short name: Install checks both tables and leaves the short name off when one does.
 namespace Plugin::Console
 {
 	namespace
 	{
 		constexpr auto        COMMAND = "enginetrace";
-		constexpr auto        HELP = "Counts and orders the engine's calls: enginetrace [status] | on [probe,...|all] | off | dump | clear | list | only | ring | order | between";
+		constexpr auto        SHORT = "bm";
+		constexpr auto        HELP = "Counts and orders the engine's calls: enginetrace (or bm) [status] | on [probe,...|all] | off | dump | clear | list | only | ring | order | between";
 		constexpr std::size_t WIDTH = 200;  // a console line's characters, at most
 
 		constexpr std::uintptr_t TABLE_RVA = 0x2EFA130;  // ID 901511
@@ -43,6 +48,23 @@ namespace Plugin::Console
 		constexpr std::array SPARES{ Spare{ "GameComment", 0x5F0170 }, Spare{ "BetaComment", 0x5F0160 } };
 
 		std::atomic<std::uint32_t> mainThread{ 0 };
+
+		// Whether a command of the game's, or one another plugin put in, already answers to a_word.
+		bool Taken(std::string_view a_word)
+		{
+			const auto same = [&](const char* a_name) { return a_name && Text::SameWord(a_name, a_word); };
+			for (const auto& command : RE::SCRIPT_FUNCTION::GetScriptFunctions()) {
+				if (same(command.functionName) || same(command.shortName)) {
+					return true;
+				}
+			}
+			for (const auto& command : RE::SCRIPT_FUNCTION::GetConsoleFunctions()) {
+				if (same(command.functionName) || same(command.shortName)) {
+					return true;
+				}
+			}
+			return false;
+		}
 
 		void Print(std::string_view a_reply)
 		{
@@ -87,9 +109,10 @@ namespace Plugin::Console
 			if (reinterpret_cast<std::uintptr_t>(entry->executeFunction) != image + spare.execute || entry->compileFunction != compile) {
 				continue;  // another plugin's command already, or not the game's: left alone
 			}
-			auto ours = *entry;
+			const bool shortFree = !Taken(SHORT);
+			auto       ours = *entry;
 			ours.functionName = COMMAND;
-			ours.shortName = "";
+			ours.shortName = shortFree ? SHORT : "";
 			ours.helpString = HELP;
 			ours.referenceFunction = false;
 			ours.paramCount = 0;
@@ -98,7 +121,8 @@ namespace Plugin::Console
 			if (!REL::WriteSafe(reinterpret_cast<std::uintptr_t>(entry), &ours, sizeof(ours))) {
 				return std::format("{} could not be written: no command", spare.name);
 			}
-			return std::format("the console command {} takes {}'s place (unused: +{:X} does nothing)", COMMAND, spare.name, spare.execute);
+			return std::format("the console command {}{} takes {}'s place (unused: +{:X} does nothing)", COMMAND,
+				shortFree ? std::format(" (or {})", SHORT) : std::format(" (not {}: another command has that name)", SHORT), spare.name, spare.execute);
 		}
 		return "neither GameComment nor BetaComment is the game's own any more (another plugin's commands?): no command";
 	}
