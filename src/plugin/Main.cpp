@@ -251,10 +251,18 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 		REX::INFO("EngineTrace: sProbes = {}: put in at the first frame after the game's data is loaded, recording from then", pending);
 	}
 
-	// Every sender: F4SE's own messages (its sender "F4SE") and other plugins' marks (Dispatch to RECEIVER). A null sender
-	// is F4SE's "all".
-	if (const auto messaging = F4SE::GetMessagingInterface(); !messaging || !messaging->RegisterListener(OnMessage, std::string_view{})) {
+	// Two listeners. F4SE's own messages (kGameDataReady, which lets the ini's probes in) go only to a listener registered
+	// for the sender "F4SE": a null sender is F4SE's "all plugins", which leaves F4SE's own out (the first game test of
+	// 0.1.0 rc1: the ini's probes never went in). The null one takes other plugins' marks (Dispatch to RECEIVER).
+	if (const auto messaging = F4SE::GetMessagingInterface(); !messaging) {
 		REX::WARN("EngineTrace: no F4SE messages: the ini's probes wait for a console command, and no marks arrive");
+	} else {
+		if (!messaging->RegisterListener(OnMessage, std::string_view{ "F4SE" })) {
+			REX::WARN("EngineTrace: no F4SE messages: the ini's probes wait for a console command");
+		}
+		if (!messaging->RegisterListener(OnMessage, std::string_view{})) {
+			REX::WARN("EngineTrace: no other plugins' messages: no marks arrive");
+		}
 	}
 	return true;
 }
