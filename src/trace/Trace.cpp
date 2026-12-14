@@ -564,6 +564,9 @@ namespace Trace
 					// found, and a hook written after the stub goes on to the stub.
 					a_site.at = base + sizeof(void*) * a_probe.at;
 					const auto current = *reinterpret_cast<const std::uintptr_t*>(a_site.at);
+					if (current == 0) {
+						return std::format("slot 0x{:X} is null: no function to go on to", a_probe.at);
+					}
 					if (current != image + a_probe.target && InImage(GetModuleHandleW(nullptr), current)) {
 						return std::format("slot 0x{:X} holds +{:X}, not 1.11.240's +{:X} nor another module's hook", a_probe.at, current - image, a_probe.target);
 					}
