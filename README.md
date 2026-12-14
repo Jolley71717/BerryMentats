@@ -7,8 +7,8 @@ on which threads. An F4SE plugin for Fallout 4 that probes the game's code and r
 engine trace of the F4Multiplayer mod (`src/trace` there) and is now a plugin of its own, for anyone who wants to see
 what the engine actually runs rather than infer it from a decompile.
 
-It is a developer's tool. There is no release yet: build it from source (CONTRIBUTING.md). It has not yet been tested
-in a game as a plugin of its own.
+It is a developer's tool. Download it from the releases here or from Nexus Mods, or build it from source
+(CONTRIBUTING.md). Version 0.1.0 was tested in Fallout 4 1.11.240 as a plugin of its own, next to other plugins' hooks.
 
 A fan-made tool, not affiliated with or endorsed by Bethesda.
 
@@ -22,7 +22,8 @@ A fan-made tool, not affiliated with or endorsed by Bethesda.
 
 ## Using it
 
-Copy the plugin's DLL into `Data\F4SE\Plugins`. Installing it patches nothing by itself: probes go in only when asked.
+Install it with a mod manager, or copy the plugin's DLL into `Data\F4SE\Plugins`. Installing it patches nothing
+by itself: probes go in only when asked.
 
 - **The console** (`~`): `enginetrace on Actor_Reset3D,JobList_MainStep` puts those probes in and records;
   `enginetrace status`, `off`, `dump`, `clear`, `list`, `only`, `ring`, `order` and `between` do the rest. The reply is
