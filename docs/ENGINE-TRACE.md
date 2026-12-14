@@ -335,7 +335,9 @@ stamp is laid out as the log's other lines, so a view of the log's last seconds 
 - It is safe in a crashing process. It writes through a handle to the log of its own, opened at load (appends from it
   and from spdlog don't overwrite each other). It takes no lock (spdlog's may be held by the thread that faulted),
   allocates nothing and formats with `std::to_chars` into a buffer on the stack. One thread writes at a time, and a
-  fault inside the handler doesn't write again.
+  fault inside the handler doesn't write again. A stack overflow gets no line: the handler would run on the thread that
+  overflowed, with only the guard page's slack left, and a second overflow there would end the game before a crash
+  logger could write its report.
 - It sees an exception before anyone has handled it, so it can't tell a crash from a fault someone catches (the game's
   own `__try`, the trace's form ID read). The line says "first chance", and each faulting address gets one line, then
   past 32 addresses one line a second at most, so a fault the game catches over and over doesn't fill the log.
