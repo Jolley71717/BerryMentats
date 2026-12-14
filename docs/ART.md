@@ -1,6 +1,6 @@
 # Art
 
-The thumbnail and the header banner on the Nexus page are drawn from simple shapes (a beige card, a blue envelope flap)
+The thumbnail and the header banner on the Nexus page are drawn from simple shapes (a gray metal lid with a rim, a blue envelope flap)
 in the style of the game's Berry Mentats box, with three open fonts. Any new image for the mod uses the same fonts and
 colours, so they match.
 
@@ -17,18 +17,28 @@ font files are not kept in this repository; the images are, on the Nexus page.
 
 ## Colours
 
-| Part                    | RGB           |
-|-------------------------|---------------|
-| Card (beige)            | 188, 182, 175 |
-| Outer border            | 75, 68, 63    |
-| Flap (blue)             | 122, 194, 212 |
-| "Berry"                 | 30, 70, 136   |
-| "MENTATS"               | 166, 33, 24   |
-| "For Fallout 4"         | 34, 68, 135   |
+| Part                         | Colour    |
+|------------------------------|-----------|
+| Outer rim (outside the lid)  | `#4a4540` |
+| Lid                          | `#bdb7b0` |
+| Inset seam line              | `#6b6560` |
+| Envelope flap                | `#7cc3d6` |
+| Flap edge line               | `#4f97ad` |
+| "Berry" and "For Fallout 4"  | `#24468f` |
+| "MENTATS"                    | `#a8231c` |
 
-The colours were read from the thumbnail as uploaded (its plain areas, and the darkest pixels of each word).
+Grain: gray specks at 8 to 24% opacity over the lid, from a fixed random seed (7), so every render looks the same.
 
 ## Sizes
 
 - Thumbnail: 1920 × 1080.
 - Header banner: 1500 × 312 (Nexus's recommended size).
+
+## Shapes (thumbnail, 1920 × 1080)
+
+- Lid: a rounded rectangle from (26, 26) to (1893, 1053), 26 px corner radius; the rim fills everything outside it.
+- Inset seam: a rounded outline from (42, 42) to (1877, 1037), 5 px wide, 18 px radius, like a pressed seam.
+- Flap: a triangle from (70, 70) to (1850, 70) with its point at (960, 520), edged with an 8 px line.
+
+The header banner scales these by about 0.78 (a 20 px rim), with the flap shallower to fit, and the same gap above
+"MENTATS", between it and "For Fallout 4", and below.
