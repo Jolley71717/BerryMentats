@@ -1,0 +1,127 @@
+# Runs the unit tests on Linux (g++ 14; the plugin and the trace core need MSVC and are built by build.yml) and checks
+# that the workflows and issue forms parse. It runs for
+#   pull requests into main, from any branch or fork. A fork's run is GitHub's "pull_request" run: a read-only token,
+#            no secrets, and for a first-time contributor it waits for the maintainer's approval (the repository's
+#            Actions setting).
+#   pushes   the repository owner's, to main and to any other branch that has no open pull request into main (a branch
+#            with one is tested by the PR's run, not twice).
+# One run at a time per pull request or branch: a new push cancels the run before it, so pushes don't pile up.
+# Jobs:
+#   gate      for a push to a branch other than main: does it have an open PR? Reads the API only.
+#   tests     untrusted: builds and runs the PR's or branch's code. contents: read, no secrets, no credentials kept.
+# F4Multiplayer's coverage report and its comment job are left out: Actions minutes are limited on this repository's plan.
+# No cache is restored or saved (see build.yml), every action is pinned by commit, and pull_request_target and
+# workflow_run are not used. Windows builds and tests stay in build.yml.
+name: Tests
+run-name: Tests ${{ github.event_name == 'pull_request' && format('PR {0}', github.event.pull_request.number) || github.ref_name }}
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    # vet-runner: main's commit, for vet.yml (as in build.yml)
+    branches-ignore: [vet-runner]
+
+permissions: {}
+
+concurrency:
+  group: tests-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Has an open PR?
+    if: github.event_name == 'push' && github.actor == github.repository_owner && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      open_pr: ${{ steps.pr.outputs.open_pr }}
+    steps:
+      - name: Look for an open PR into main from this branch
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          n=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f base=main -f "head=$OWNER:$BRANCH" --jq length)
+          [[ "$n" =~ ^[0-9]+$ ]] || { echo "::error::could not read the open pull requests"; exit 1; }
+          if [ "$n" -gt 0 ]; then
+            echo "open_pr=true" >> "$GITHUB_OUTPUT"
+            echo "This branch has an open pull request into main: its run tests this push." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "open_pr=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  tests:
+    name: Unit tests (Linux)
+    needs: gate
+    if: >-
+      !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'push' &&
+      github.actor == github.repository_owner && needs.gate.outputs.open_pr != 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      # A PR's run checks out GitHub's merge of the PR into main; the Linux build needs no submodule.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # No caches, restored or saved (its cache inputs all default to off).
+      - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a  # v1.2.5
+        with:
+          xmake-version: '3.1.1'
+
+      - name: Install g++ 14 and PyYAML (Ubuntu's packages)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends g++-14 python3-yaml
+
+      # GitHub hides an issue form that isn't valid YAML, and skips a workflow that isn't, with no error anywhere.
+      - name: Workflows, issue forms and scripts parse
+        run: |
+          set -euo pipefail
+          python3 -I -c '
+          import pathlib, sys, yaml
+          bad = 0
+          for path in sorted(pathlib.Path(".github").rglob("*.yml")):
+              try:
+                  yaml.safe_load(path.read_text(encoding="utf-8"))
+              except Exception as error:
+                  print(f"::error file={path}::{type(error).__name__}")
+                  bad += 1
+          sys.exit(bad)
+          '
+          for script in .github/scripts/*.py; do python3 -I -m py_compile "$script"; done
+
+      - name: Build and run the unit tests
+        run: |
+          set -euo pipefail
+          xmake f -y -p linux -m releasedbg --cc=gcc-14 --cxx=g++-14 --ld=g++-14
+          xmake build -y UnitTests
+          xmake run UnitTests 2>&1 | tee tests.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            if [ -f tests.log ]; then
+              tail -n 1 tests.log
+              if grep -qE '^(FAILED|FIXED\?)' tests.log; then
+                echo
+                echo '```'
+                grep -E '^(FAILED|FIXED\?)' tests.log | sed -n 1,100p
+                echo '```'
+              fi
+            else
+              echo "No test log: the build failed (see the log)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

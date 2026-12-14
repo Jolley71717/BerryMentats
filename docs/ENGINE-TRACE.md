@@ -1,0 +1,215 @@
+# The engine trace
+
+A rig run can prove what the game runs, not only what the decompile says it would: which engine functions were
+called, how often, on which threads, and in what order against each other and against other plugins' work (their
+marks). The trace counts calls to a fixed list of engine functions (probes) while the game runs, keeps an ordered record of the
+ones that matter for ordering, and writes both out on demand, in lines a rig plan's checks read.
+
+It is a developer's tool: installing the plugin is the opt-in. Even then nothing is patched until the console's
+`enginetrace on`, or the ini's `sProbes` key, asks for probes by name.
+
+Below, `<plugin>` is the plugin's name, its DLL's file name without `.dll` (src/trace/Mark.h's `RECEIVER`). Its log
+is `<plugin>.log` in `Documents\My Games\Fallout4\F4SE`, its ini `Data\F4SE\Plugins\<plugin>.ini`.
+
+## Probes
+
+The probes are compiled in (`src/trace/Probes.h`), never typed in: `enginetrace on` takes names from that table only.
+Each was read in the game's own code (1.11.240, decompiled) before it went in: its prologue, that no jump lands inside
+the bytes it moves, and what its arguments are. The table's comment gives each one's evidence by +RVA. Kinds:
+
+- **entry**: the function's first whole instructions (5 to 16 bytes) move to a stub of ours and a 5-byte jump takes
+  their place. Every caller is seen, direct or through a vtable.
+- **wrap**: as an entry, but the stub calls the rest of the function and records again as it returns: a row with
+  extra 0 as it is entered and one with extra 1 as it returns, on the same thread. Only for code with no stack
+  arguments whose moved instructions don't touch rsp. `JobList_MainStep` is one: +BD7240, wrapped at the 10-byte
+  thunk +BD6D40 that is its only way in (DynamicJobList's handler table, an initialized pointer at +2F31048).
+- **call**: one `call rel32` points at a stub instead. That caller only (used where the function itself is too small to
+  patch: `Actor_GetLevel` is 16 bytes, so its two calls from the leveled-list code are probed).
+- **slot**: one vtable slot points at a stub. Calls through that class's vtable only (`Actor_Update`: Actor's vtable,
+  slot 0xCF; the player's own vtable has its own update and is not counted).
+- **mark**: nothing patched. A point in another plugin's own code, sent as an F4SE message (["Marks"](#marks)).
+
+`enginetrace list` shows them all, with their state. Today's table: `Actor_Reset3D` +C742F0, `Actor_Reset3DRun`
++CA2550, `AIProcess_Update3dModel` +D02600, `ReleaseList_4C18D0` +4C18D0, `TaskQueue_Drain` +C45150,
+`JobList_MainStep` +BD7240 (wrap), `JobList_Wait` +16884A0, `Actor_Update` (slot 0xCF), `Actor_MoveStep` +C66910,
+`Actor_ApplyMovementDelta` +CAB070, `Actor_SetPosition` +C60B50, `Actor_Swim` +CA5F90, `Actor_Subgraph_CB3560`,
+`Actor_WeaponSubgraph_CB37A0`, `TESQuest_SetStage` +66B550, `TESQuest_SetCompleted` +66ACE0, `QuestEvent_668260`,
+`Budget_AddObject` +3903E0, `Budget_RemoveObject` +3905A0, `Actor_GetLevel_31939B`, `Actor_GetLevel_317960`, the
+engine's window-message pumps `Pump_C336B0`, `Pump_C33950`, `Pump_C3A010`, `Pump_C3B030`, `Pump_C42470`, and
+F4Multiplayer's marks `f4mp_frame`, `f4mp_disable`, `f4mp_reset3d_queued` (and `f4mp_drop3d_hold`, `f4mp_drop3d_release`,
+reserved for when it holds 3D drops).
+
+### How a probe runs
+
+An entry, call or slot stub never wraps the engine's function. It saves every volatile register and the flags, calls
+the recorder with the probe's number and the first three argument registers, puts everything back, runs the moved
+instructions (an entry probe) and jumps on. The function then runs with exactly the arguments, stack and return
+address its caller gave it, and returns its own value straight to that caller. So one stub serves every signature,
+float and stack arguments included (the unit tests run stubs against functions written as bytes to prove it). A moved
+instruction that reads memory relative to the instruction pointer (`Pump_C42470`'s) has its displacement set again for
+the stub's place. A wrap's stub then calls the rest with a frame of its own (32 bytes of shadow space, 16-aligned),
+keeps rax and xmm0 across its second record, and returns them.
+
+Off, a stub reads one byte (`recording`) and goes straight on. The recorder takes no lock and allocates nothing: its
+counters are relaxed atomics, and the ring is a fixed array of 262,144 rows (8 MB, made at the first `on`). A writer
+claims its slot by compare-exchange, only from an older row, and writes its fields under that claim. A writer that
+finds the slot already claimed, or holding a newer row (it was preempted while the ring went round), gives its row up
+and counts it as `lost`, so no row is ever made of two calls. `clear` starts a new generation, so a write still in
+flight from before it can't land in the cleared ring.
+
+### Safety
+
+- Before every patch the place is checked against 1.11.240: the moved bytes, the call's target, the slot's function
+  (or a hook of this plugin's or of F4Multiplayer's already in the slot: F4Multiplayer's Puppets hooks `Actor_Update`'s
+  slot, and either order chains). The Address Library's offset for the ID is
+  checked against the table's +RVA too. Anything else is refused with a line in the log
+  (`EngineTrace: <probe> refused: <why>`), never patched.
+- Patching happens with every other thread of the game suspended. The threads are listed by the kernel
+  (NtQuerySystemInformation) into memory made beforehand, and listed again once all are stopped. A thread started
+  since, a live one that couldn't be stopped, or one stopped inside the instructions being moved means everything is
+  resumed and tried again, up to 50 times. A probe a thread keeps standing in is then refused by itself and the rest
+  are put in. Between suspend and resume only system calls run.
+- The stubs live in 64 KB of the trace's own, allocated near the game's code. F4SE's trampoline holds only the
+  plugin's frame call (below).
+- Each stub's framed stretches have x64 unwind data (RtlAddFunctionTable). The exception dispatch, debuggers and a
+  crash dump's walker step from inside the recorder over the stub to the engine's caller (the unit tests walk one).
+  RtlCaptureStackBackTrace and ETW's kernel-side walk don't read added tables and still stop at a stub, as they do at
+  any code made at run time. So don't trust a WPR trace's stacks while the trace records.
+- A form ID is read from an argument under `__try`: a stale pointer faults there and stops there.
+- The ini's `sProbes` go in at the first frame after the game's data is loaded (F4SE's `kGameDataReady`), once every
+  plugin has hooked what it hooks at load. A place another plugin has patched by then is refused.
+- Patches stay in once made; `enginetrace off` stops recording.
+
+## The command
+
+Type it in the game's console (the `~` key): `enginetrace <verb> ...`. The reply is printed in the console, one line
+per `; `-separated part, and written to the log as `enginetrace: <reply>`. It runs on the main thread, from the
+console's own queue (src/plugin/Console.cpp says how the game runs a console line).
+
+| | |
+|---|---|
+| `enginetrace` / `status` | `enginetrace=on selected= in= refused= of= filter= ring=rows/capacity dropped= lost= frame=` |
+| `enginetrace on [probe,...\|all]` | puts in the probes not in yet (all with no list), selects them, records |
+| `enginetrace off` | stops recording; the counts and rows stay |
+| `enginetrace dump` | one log line per probe, and the ring's rows to `<plugin>.csv` beside the log |
+| `enginetrace clear` | every count and row gone |
+| `enginetrace list` | each probe: kind, +RVA, `on`/`idle`/`off`/`refused`, `ordered` |
+| `enginetrace only <formid>\|players\|all` | actor probes' calls for one actor, for the players (["The players filter"](#the-players-filter)), or everyone's. Probes whose tag is no actor (quests, job lists) and marks are never filtered |
+| `enginetrace ring <probe,...\|all\|default\|none>` | which probes' calls become ring rows (`default`: the table's `ordered` ones). Busy probes (`JobList_Wait`, 39 callers, many a frame; `Actor_Update`; the movement probes) are counted only: named here, they fill the ring in seconds |
+| `enginetrace order <a> <b> [same]` | over the ring: in each frame (with `same`, each frame and actor) where both ran, whether a's first call came before b's: `order a<b groups= held= broke= onlyA= onlyB= firstBroke= dropped= lost= verdict=` |
+| `enginetrace between <span> <probe,...>` | over the ring: the listed probes' rows on the main thread inside each of the span probe's main-thread spans, entered (extra 0) to returned (extra 1): `between span spans= inside= concurrent= split= open= stale= offMain= firstInside= firstProbe= dropped= lost= verdict=`. The span is a wrap probe (`JobList_MainStep`) or `f4mp_frame` |
+
+`verdict` is what a plan asserts:
+- `pass`: there was evidence (`groups` or `spans` above 0) and the ring is whole (`dropped=0 lost=0`).
+- `fail`: the rows show the order broken (`broke` or `inside` above 0).
+- `empty`: there was nothing to judge.
+- `unproven`: the ring dropped or lost rows (a row written over could hide a break, and a row lost could fake one),
+  or, for `between`, a span never returned (`stale`).
+
+Turn recording `off` before asking, so no row is mid-write while the ring is read.
+
+`between`'s other numbers:
+- `concurrent`: listed rows from other threads during a span (not nested in it). The verdict leaves them out: a
+  `pass` says none of the listed rows ran nested inside the step on the main thread, not whether they raced the job
+  threads.
+- `split`: spans in which `BSGraphics::State::frameCount` ticked. The frame count is not the anchor, so this shows the
+  rig where the counter turns against the step.
+- `open`: a span cut off by the ring's start or not yet returned.
+- `stale`: a begin that never returned and isn't the last, as when an exception unwinds out of the function past the
+  stub. Every row after it would look inside, so the verdict is `unproven`.
+- `offMain`: the span probe's rows on other threads. If the step ran there, `spans` stays 0 and the verdict `empty`.
+
+The dump's line for a probe:
+
+```
+EngineTrace: Actor_Reset3D on calls=12 main=10 other=2 threads=2 frames=4501-4620 filtered=0 ring=12
+```
+
+`main` is the game's main thread (the one F4SE loaded the plugin on); `other` is any other (the game's job threads,
+Havok's). `threads` is how many distinct threads called it (`+` past 8).
+`frames` is the first and last drawn frame (`BSGraphics::State::frameCount`) it was called in. While recording, a line
+every 10 s gives each selected probe's calls: `EngineTrace: on at frame N, filter all, calls: Actor_Reset3D=3 ...`.
+
+The CSV's columns: `seq,frame,probe,thread,main,tag,extra`. `tag` is the probe's subject (an actor's or a quest's form
+ID, or a pointer's low bits). `extra` is a second number: a quest stage, a bool argument, a wrap's or `f4mp_frame`'s
+0 for begin and 1 for end. To confirm the frame grouping `order` uses, look in the CSV: a `JobList_MainStep` pair and
+the `f4mp_frame` pair of one frame should carry the same frame number, or `split` says how often they don't.
+
+## The ini
+
+`Data\F4SE\Plugins\<plugin>.ini`, beside the DLL and named as it is. None ships with the plugin; without one nothing
+is put in until the console asks.
+
+```ini
+[Trace]
+; Probes put in at the first frame after the game's data is loaded, as `enginetrace on` takes them: names separated
+; by commas, or all. Empty or missing: none.
+sProbes = Actor_Reset3D,Actor_Reset3DRun,JobList_MainStep
+```
+
+Names are case-insensitive, and only whole-line comments (`;` or `#`) are skipped: a comment after the value is read
+as part of it. The log says what was put in (`EngineTrace: sProbes: <reply>`), so a rig run counts from the main menu
+on.
+
+## The players filter
+
+`enginetrace only players` keeps the actor probes' calls for the players. The plugin knows one player, the player
+character (form ID 14), so that is the list. F4Multiplayer's stand-ins are its own references, which this plugin
+can't know: name one with `enginetrace only <formid>`. F4Multiplayer's own copy of the trace refreshes the list with its
+stand-ins; taking them here as a message is a possible later step.
+
+## Marks
+
+Another plugin tells the trace about a point in its own code by an F4SE message: `F4SE::MessagingInterface::Dispatch`
+to the receiver `<plugin>` (Mark.h's `RECEIVER`), message type `MARK_MESSAGE` (0x4B4D5254, "TRMK"), the data a 16-byte
+`MarkMessage` `{ version = 1, mark (a MarkId), tag, extra }`. F4SE calls the receiver's listener at once on the
+sender's thread, so the thread and frame recorded are the sender's. A sender copies `src/trace/Mark.h` (it needs
+nothing else). `MarkId` numbers are fixed (frame 1, disable 2, queued reset 3, drop hold 4, drop release 5) and are
+F4Multiplayer's today; a new mark takes the next number.
+
+A mark is recorded only while recording is on and only if `enginetrace on` named it (or `all`), like any probe.
+
+## In a rig plan
+
+A plan turns the trace on, clears it right before its scene, runs the scene, stops recording, dumps, and checks the
+dump's lines and the order replies. F4Multiplayer's rig plans (`tools/rig/plans/README.md` there) send these lines
+through that mod's dev channel today, to its own copy of the trace; sending them to this plugin's console command is
+work left for the rig. The lines themselves stay the same:
+
+```
+enginetrace on Actor_Reset3D,Actor_Reset3DRun,AIProcess_Update3dModel,JobList_MainStep,f4mp_frame,f4mp_disable,f4mp_reset3d_queued
+enginetrace ring default
+enginetrace only players
+enginetrace clear
+  (the scene)
+enginetrace off
+enginetrace dump
+  expect in the log: 'EngineTrace: Actor_Reset3DRun on calls=[1-9]' -- the reset ran
+  expect none:       'EngineTrace: .* refused' -- every probe went in
+enginetrace order Actor_Reset3D AIProcess_Update3dModel same
+  expect the reply:  'groups=[1-9][0-9]* .*dropped=0 lost=0 verdict=pass'
+enginetrace between JobList_MainStep f4mp_disable,f4mp_reset3d_queued
+  expect the reply:  'spans=[1-9][0-9]* .*offMain=0 .*dropped=0 lost=0 verdict=pass'
+```
+
+The scene should fit in the ring: at the default probes' rate (a few rows a frame) that is over a minute. `status`
+during the scene shows `dropped=` climbing if not. Every dump line is one regex away: a count of
+`EngineTrace: Pump_C3A010 on calls=0 ` checks that no nested pump ran, and so on.
+
+## How the plugin is built
+
+- `src/trace/` is the trace core, the static library `TraceCore` (xmake.lua). It includes nothing of the plugin's: only
+  CommonLibF4/REX, Windows and the standard library. What it needs from whoever loads it is `Trace::Host`
+  (`src/trace/Host.h`): memory near the game's code for its stubs, log lines, a flush, and a file for the rows.
+- `src/plugin/` is the plugin: `Main.cpp` (the F4SE load, the host, the ini, the messaging listener that hands marks to
+  `Trace::OnMessage`, and the frame call), `Console.cpp` (the console command) and `Text.h` (their text handling,
+  covered by the unit tests).
+- The frame call: Main::OnIdle +C339D0 (ID 2228917) runs once a frame on the main thread, and at +C34799 (+0xDC9) calls
+  +BB91E0 (ID 4483602) right after the console's queue has run. That call goes through the plugin (its bytes checked
+  first): the game's function, then the ini's probes once the data is in, then the trace's 10-second line.
+  F4Multiplayer hooks the call before it (+C34794) and another place in OnIdle, never this one.
+- The console command takes the place of `GameComment` (or `BetaComment`), commands the release game left doing nothing
+  (their execute functions, +5F0170 and +5F0160, are `mov al,1; ret`), after checking the entry is still the game's.
+- The unit tests (`tests/`) cover the core's game-free headers (the probe table, stubs run as machine code on Windows,
+  the recorder, the ring, the verdicts, the dump's format) and the plugin's text handling. Anything that touches the
+  game is only tested in a game.
