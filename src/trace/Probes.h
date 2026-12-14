@@ -167,7 +167,10 @@ namespace Trace::Probes
 	// - ReleaseList_4C18D0 +4C18D0 (2200153): (bool): drops a reference on each entry of a global list (stride 0x18) and
 	//   empties it; called first by +BD7240 and by +BD4F15, +BD525E. mov [rsp+18h],rbx.
 	// - TaskQueue_Drain +C45150 (2229181): (queue, float, uint): runs the task queue's messages under its spin lock; called
-	//   from +C3488B, +C356BA, +C3660E, +C452AE. mov rax,rsp; mov [rax+8],rbx (7 bytes, two instructions).
+	//   from +C3488B (Main::OnIdle, on the main thread), +C356BA (+C35690, which JobList_MainStep calls, so on the
+	//   JobListManager thread), +C3660E, +C452AE. mov rax,rsp; mov [rax+8],rbx (7 bytes, two instructions). F4SE hooks this function itself (its task interface, a 6-byte
+	//   FF 25 jump written over the start before any plugin loads), so in a game with F4SE the probe always goes in
+	//   stacked on that hook (docs/ENGINE-TRACE.md, "TaskQueue_Drain and F4SE's hook").
 	// - JobList_MainStep: +BD7240 (2227626), entered and returned from: +4C18D0(0), +DB30D0, +4DF9B0, +C35690, then four
 	//   job lists each waited on by +16884A0, then a tail jump to +C34DD0. Its one way in is the 10-byte thunk +BD6D40
 	//   (mov rdx,rcx; xor ecx,ecx; jmp +BD7240), reached only through DynamicJobList's handler table (an initialized
@@ -175,6 +178,14 @@ namespace Trace::Probes
 	//   lands inside the thunk. So the thunk is wrapped: its first two instructions (5 bytes) moved, and the stub calls
 	//   +BD6D45 (the jmp) with a frame of its own. +BD7240 takes no stack arguments (sub rsp,28h, then globals only).
 	//   The thunk has no ID: BD6CE0's (2227616) + 0x60.
+	//   It is not the main thread's. +BD44A0 (2227533) starts one thread named "JobListManager", whose loop is
+	//   JobListManager::ServingThread's +BD7430 (2227631, slot 1 of its vtable +255E3B8): woken, it starts each of the
+	//   frame's job lists in turn, waits for it, and calls the list's handler (the pointer at +0x10), DynamicJobList's
+	//   being the thunk. Main::OnIdle (+C339D0, 2228917) wakes it at +C34035 through +BD5190 (2227537) and waits for it at
+	//   +C346BB through +BD51C0 (2227538), culling and updating in between. So +BD7240 runs on that one thread, once a
+	//   frame, while the main thread works alongside: `between` takes its spans there (Record.h, Inside). The same list's
+	//   other work, +4C18D0, +DB30D0 and +4DF9B0, runs on the main thread through +BD5200 (2227539) when OnIdle takes its
+	//   other branch (+C33D58), without the thunk: not seen here.
 	// - JobList_Wait +16884A0 (2268879): (job list slot*): spins, then waits on the list's event; 39 callers, many a frame.
 	//   Counted, not ordered (its rows would fill the ring in seconds). mov rcx,[rcx]; test rcx,rcx (6 bytes; the jne at +6 is where the stub goes back to).
 	// - Actor_Update: Actor's vtable (+25683B0, ID 1455516) slot 0xCF, +C648A0 (2229751): NPCs' and stand-ins' update
@@ -206,15 +217,15 @@ namespace Trace::Probes
 	//   the moved bytes) set again for the stub's place.
 	// - F4Multiplayer's marks (mark messages, nothing patched): f4mp_frame, its frame work on the main thread (extra 0
 	//   as it begins and 1 as it ends); f4mp_disable, a stand-in or a copy it disables; f4mp_reset3d_queued, a 3D rebuild
-	//   it queues. So a plan can check none of its work lands inside JobList_MainStep on the main thread
-	//   (`enginetrace between`).
+	//   it queues. So a plan can check, with `enginetrace between JobList_MainStep`, whether its main-thread work runs
+	//   while the job lists do (`concurrent`): never nested in the step, which runs on the JobListManager thread.
 	inline constexpr std::array PROBES{
 		Entry("Actor_Reset3D", 2229913, 0xC742F0, { 0x48, 0x89, 0x5C, 0x24, 0x08 }, RCX_FORM, RDX_BYTE, true, true, "an actor's 3D reset asked for (runs it or queues it)"),
 		Entry("Actor_Reset3DRun", 2230341, 0xCA2550, { 0x48, 0x89, 0x5C, 0x24, 0x18 }, RCX_FORM, RDX_BYTE, true, true, "an actor's 3D reset run (at once or from the task queue)"),
 		Entry("AIProcess_Update3dModel", 2231882, 0xD02600, { 0x48, 0x89, 0x6C, 0x24, 0x18 }, RDX_FORM, R8_BYTE, true, true, "an actor's 3D model updated by its AI process"),
 		Entry("ReleaseList_4C18D0", 2200153, 0x4C18D0, { 0x48, 0x89, 0x5C, 0x24, 0x18 }, NONE, RCX_BYTE, false, true, "a global list of references released and emptied"),
 		Entry("TaskQueue_Drain", 2229181, 0xC45150, { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08 }, RCX_PTR, NONE, false, true, "the task queue's messages run"),
-		Wrap("JobList_MainStep", 2227616, 0x60, 0xBD6D40, { 0x48, 0x8B, 0xD1, 0x33, 0xC9 }, true, "+BD7240, the frame's job lists run and waited on (extra 0: entered, 1: returned)"),
+		Wrap("JobList_MainStep", 2227616, 0x60, 0xBD6D40, { 0x48, 0x8B, 0xD1, 0x33, 0xC9 }, true, "+BD7240, the frame's job lists run and waited on, on the JobListManager thread (extra 0: entered, 1: returned)"),
 		Entry("JobList_Wait", 2268879, 0x16884A0, { 0x48, 0x8B, 0x09, 0x48, 0x85, 0xC9 }, RCX_PTR, NONE, false, false, "a job list waited on"),
 		Slot("Actor_Update", 1455516, 0x25683B0, 0xCF, 0xC648A0, RCX_FORM, true, false, "an NPC's or a stand-in's update (Actor's vtable)"),
 		Entry("Actor_MoveStep", 2229759, 0xC66910, { 0x48, 0x8B, 0xC4, 0x55, 0x57 }, RCX_FORM, NONE, true, false, "an actor's movement step"),

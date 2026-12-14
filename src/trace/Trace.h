@@ -3,6 +3,7 @@
 #include "trace/Host.h"
 #include "trace/Mark.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -25,7 +26,7 @@ namespace Trace
 	// for the caller (the console command, src/plugin/Console.cpp).
 	std::string Command(std::string_view a_args);
 
-	// Each frame, on the main thread: the line every 10 s while recording.
+	// Each frame, on the main thread: the line every 10 s while recording (each probe's calls, the ring's losses).
 	void Tick();
 
 	// The `players` filter: whether it wants the players' form IDs, and them, as the host knows them (the plugin: the player
@@ -35,4 +36,17 @@ namespace Trace
 
 	// An F4SE message for the trace (Mark.h), as the plugin's listener hands it over.
 	void OnMessage(std::uint32_t a_type, const void* a_data, std::uint32_t a_length);
+
+	// What the trace can say while the game crashes, on whatever thread faulted: plain reads, no lock, no allocation
+	// (the plugin's exception line, src/plugin/Main.cpp).
+	struct CrashFacts
+	{
+		bool           recording = false;
+		std::uint32_t  frame = 0;      // BSGraphics::State::frameCount, 0 before the first probe went in
+		std::uint64_t  rows = 0;       // ring rows written since the last clear
+		std::uint64_t  dropped = 0;    // of them, written over
+		std::uintptr_t stubs = 0;      // the probes' stubs' memory, 0 before the first `on`
+		std::size_t    stubsSize = 0;
+	};
+	[[nodiscard]] CrashFacts Facts() noexcept;
 }
