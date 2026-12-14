@@ -30,7 +30,7 @@ add_rules("mode.debug", "mode.releasedbg")
 -- keep the build machine's paths (and so the user name) out of the binaries: __FILE__ loses the project directory, and
 -- the .pdb is referred to by name only
 if is_plat("windows") then
-    add_cxxflags("/d1trimfile:" .. os.projectdir():gsub("/", "\\") .. "\\", { force = true })
+    add_cxflags("/d1trimfile:" .. os.projectdir():gsub("/", "\\") .. "\\", { force = true })  -- C (Zydis) and C++
     add_ldflags("/PDBALTPATH:%_PDB%", { force = true })
     add_shflags("/PDBALTPATH:%_PDB%", { force = true })
 end
@@ -49,14 +49,38 @@ local function analyze()
     end
 end
 
+-- Zydis (lib/zydis, MIT, a submodule pinned to its v4.1.1 tag, with its own submodule Zycore, MIT): the x64 instruction
+-- decoder that sizes and checks a function's first instructions before a probe picked by ID moves them (src/trace/Decode.h).
+-- Its decoder only: no encoder, formatter or segment API. Built on every platform, since the unit tests use it too.
+target("Zydis")
+    set_kind("static")
+    set_languages("c11")
+    set_warnings("none")  -- not our code
+    add_files("lib/zydis/src/Decoder.c", "lib/zydis/src/DecoderData.c", "lib/zydis/src/SharedData.c", "lib/zydis/src/MetaInfo.c",
+        "lib/zydis/src/Mnemonic.c", "lib/zydis/src/Register.c", "lib/zydis/src/Utils.c", "lib/zydis/src/Zydis.c")
+    add_includedirs("lib/zydis/src")
+    add_includedirs("lib/zydis/include", "lib/zydis/dependencies/zycore/include", { public = true })
+    add_defines("ZYDIS_STATIC_BUILD", "ZYCORE_STATIC_BUILD", "ZYDIS_DISABLE_ENCODER", "ZYDIS_DISABLE_FORMATTER", "ZYDIS_DISABLE_SEGMENT", { public = true })
+target_end()
+
+-- the trace core's game-free half that needs a decoder (src/trace/Decode.cpp): what a probe picked by ID may move, and
+-- whose hook a probe stacks on. Built on every platform for the unit tests.
+target("TraceDecode")
+    set_kind("static")
+    add_deps("Zydis")
+    analyze()
+    add_files("src/trace/Decode.cpp")
+    add_includedirs("src", { public = true })
+target_end()
+
 if is_plat("windows") then
 -- the trace core (src/trace, docs/ENGINE-TRACE.md): a library that knows the game only through CommonLibF4 and asks
 -- the rest of its Host
 target("TraceCore")
     set_kind("static")
-    add_deps("commonlibf4")
+    add_deps("commonlibf4", "TraceDecode")
     analyze()
-    add_files("src/trace/**.cpp")
+    add_files("src/trace/Trace.cpp")
     add_headerfiles("src/trace/**.h")
     add_includedirs("src", { public = true })  -- its headers as trace/X.h
 target_end()
@@ -84,6 +108,7 @@ end
 -- failed tests.
 target("UnitTests")
     set_kind("binary")
+    add_deps("TraceDecode")
     analyze()
     add_files("tests/**.cpp")
     add_headerfiles("tests/**.h")

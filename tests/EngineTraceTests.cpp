@@ -130,9 +130,9 @@ TEST("EngineTrace: a stub records, then goes on to where it was built to, with t
 	CHECK(imm == next);
 
 	// Too many moved bytes, or a rip-relative read whose disp32 is past them: no stub.
-	std::array<std::uint8_t, 17> tooMany{};
+	std::array<std::uint8_t, Trace::Stub::MAX_MOVED + 1> tooMany{};
 	CHECK(!Trace::Stub::Build(0, on, record, tooMany, next));
-	CHECK(!Trace::Stub::Build(0, on, record, moved, next, { .stub = 0x1000, .movedFrom = 0x2000, .ripDisp = 3 }));
+	CHECK(!Trace::Stub::Build(0, on, record, moved, next, { .stub = 0x1000, .movedFrom = 0x2000, .ripDisps = 1u << 3 }));
 }
 
 TEST("EngineTrace: the unwind data describes the stub's save as built, push by push, and a wrap's frame")
@@ -178,14 +178,14 @@ TEST("EngineTrace: a rip-relative read moved to a stub still reads the same plac
 	constexpr std::array<std::uint8_t, 7> moved{ 0x48, 0x8B, 0x05, 0x00, 0x01, 0x00, 0x00 };
 	constexpr std::uintptr_t              from = 0x140001000;
 	constexpr std::uintptr_t              stub = 0x150000000;
-	const auto                            code = Trace::Stub::Build(1, 0, 0, moved, from + 7, { .stub = stub, .movedFrom = from, .ripDisp = 3 });
+	const auto                            code = Trace::Stub::Build(1, 0, 0, moved, from + 7, { .stub = stub, .movedFrom = from, .ripDisps = 1u << 3 });
 	REQUIRE(code);
 	const auto   movedAt = code->size - 14 - moved.size();
 	std::int32_t disp = 0;
 	std::memcpy(&disp, code->bytes.data() + movedAt + 3, 4);
 	CHECK(stub + movedAt + 7 + static_cast<std::int64_t>(disp) == from + 7 + 0x100);
 	// 3 GB away the disp32 can't reach.
-	CHECK(!Trace::Stub::Build(1, 0, 0, moved, from + 7, { .stub = from + 0xC0000000ull, .movedFrom = from, .ripDisp = 3 }));
+	CHECK(!Trace::Stub::Build(1, 0, 0, moved, from + 7, { .stub = from + 0xC0000000ull, .movedFrom = from, .ripDisps = 1u << 3 }));
 }
 
 TEST("EngineTrace: the 5-byte jump and call reach 2 GB either way, and a call's target is read back")
@@ -441,7 +441,7 @@ TEST("EngineTrace: a moved rip-relative read, run from the stub, reads what the 
 	std::atomic<std::uint8_t> on{ 1 };
 	const auto                stubAt = mem.Address(0x2000);
 	const auto code = Trace::Stub::Build(9, reinterpret_cast<std::uintptr_t>(&on), reinterpret_cast<std::uintptr_t>(&TestRecord), std::span{ get }.first(7), mem.Address(7),
-		{ .stub = stubAt, .movedFrom = mem.Address(0), .ripDisp = 3 });
+		{ .stub = stubAt, .movedFrom = mem.Address(0), .ripDisps = 1u << 3 });
 	REQUIRE(code);
 	mem.Put(0x2000, code->View());
 	mem.Put(0, *Trace::Stub::Jump(mem.Address(0), stubAt));

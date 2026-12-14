@@ -276,6 +276,8 @@ namespace Trace
 		{
 			for (std::size_t i = 0; i < Probes::COUNT; ++i) {
 				ordered[i].store(Probes::PROBES[i].ordered, std::memory_order_relaxed);
+				// Marks are never filtered: a copy or a stand-in disabled may be on no players list (any longer).
+				byActor[i] = Probes::PROBES[i].actor && Probes::PROBES[i].kind != Probes::Kind::kMark;
 			}
 		}
 
@@ -297,12 +299,11 @@ namespace Trace
 		// One call of a probe. Any thread; no lock, no allocation.
 		void Record(std::size_t a_probe, std::uint32_t a_frame, std::uint32_t a_thread, bool a_main, std::uint32_t a_tag, std::uint32_t a_extra)
 		{
-			if (a_probe >= Probes::COUNT || on.load(std::memory_order_relaxed) == 0 || !selected[a_probe].load(std::memory_order_relaxed)) {
+			if (a_probe >= Probes::CAPACITY || on.load(std::memory_order_relaxed) == 0 || !selected[a_probe].load(std::memory_order_relaxed)) {
 				return;
 			}
 			auto& c = counters[a_probe];
-			// Marks are never filtered: a copy or a stand-in disabled may be on no players list (any longer).
-			if (Probes::PROBES[a_probe].actor && Probes::PROBES[a_probe].kind != Probes::Kind::kMark && !filter.Passes(a_tag)) {
+			if (byActor[a_probe] && !filter.Passes(a_tag)) {
 				c.filtered.fetch_add(1, std::memory_order_relaxed);
 				return;
 			}
@@ -403,9 +404,11 @@ namespace Trace
 			a_c.moreThreads.store(true, std::memory_order_relaxed);
 		}
 
-		std::array<Counters, Probes::COUNT>          counters{};
-		std::array<std::atomic<bool>, Probes::COUNT> selected{};
-		std::array<std::atomic<bool>, Probes::COUNT> ordered{};
+		// By probe number: the built-in table's, then the picked probes' (Probes::CAPACITY).
+		std::array<Counters, Probes::CAPACITY>          counters{};
+		std::array<std::atomic<bool>, Probes::CAPACITY> selected{};
+		std::array<std::atomic<bool>, Probes::CAPACITY> ordered{};
+		std::array<bool, Probes::CAPACITY>              byActor{};  // its tag is an actor's: `only` filters it (set before it can record)
 		std::atomic<Ring*>                                      ring{ nullptr };
 		std::unique_ptr<Ring>                                   ringOwner;
 	};
@@ -423,16 +426,23 @@ namespace Trace
 
 	inline constexpr std::string_view CSV_HEADER = "seq,frame,probe,thread,main,tag,extra";
 
-	inline std::string CsvRow(const Row& a_row)
+	// A ring row as a line of the rows file; a_name is its probe's (the built-in table's or a picked one's).
+	inline std::string CsvRow(const Row& a_row, std::string_view a_name)
 	{
-		const auto name = a_row.probe < Probes::COUNT ? Probes::PROBES[a_row.probe].name : std::string_view{ "?" };
+		const auto name = a_name.empty() ? std::string_view{ "?" } : a_name;
 		return std::format("{},{},{},{},{},{:08X},{}", a_row.seq, a_row.frame, name, a_row.thread, a_row.main ? 1 : 0, a_row.tag, a_row.extra);
 	}
 
-	// How many rows of each probe a ring read holds.
-	inline std::array<std::size_t, Probes::COUNT> RowsByProbe(std::span<const Row> a_rows)
+	// A row of a built-in probe (the table's name; "?" for any other).
+	inline std::string CsvRow(const Row& a_row)
 	{
-		std::array<std::size_t, Probes::COUNT> out{};
+		return CsvRow(a_row, a_row.probe < Probes::COUNT ? Probes::PROBES[a_row.probe].name : std::string_view{});
+	}
+
+	// How many rows of each probe a ring read holds.
+	inline std::array<std::size_t, Probes::CAPACITY> RowsByProbe(std::span<const Row> a_rows)
+	{
+		std::array<std::size_t, Probes::CAPACITY> out{};
 		for (const auto& row : a_rows) {
 			if (row.probe < out.size()) {
 				++out[row.probe];
@@ -587,43 +597,66 @@ namespace Trace
 		return out;
 	}
 
-	inline std::string Describe(const Between& a_between, std::string_view a_span, const Evidence& a_evidence)
+	// a_firstProbe: the name of a_between.firstProbe (Trace.cpp's NameOf), when there is one.
+	inline std::string Describe(const Between& a_between, std::string_view a_span, std::string_view a_firstProbe, const Evidence& a_evidence)
 	{
-		const auto probe = a_between.firstProbe && *a_between.firstProbe < Probes::COUNT ? Probes::PROBES[*a_between.firstProbe].name : std::string_view{ "none" };
+		const auto probe = a_between.firstProbe && !a_firstProbe.empty() ? a_firstProbe : std::string_view{ "none" };
 		return std::format("between {} spans={} inside={} concurrent={} split={} open={} stale={} offMain={} firstInside={} firstProbe={} dropped={} lost={} verdict={}",
 			a_span, a_between.spans, a_between.inside, a_between.concurrent, a_between.split, a_between.open, a_between.stale, a_between.offMain,
 			a_between.firstInside ? std::to_string(*a_between.firstInside) : std::string{ "none" }, probe, a_evidence.dropped, a_evidence.lost,
 			a_between.stale > 0 ? std::string_view{ "unproven" } : Verdict(a_evidence, a_between.inside > 0, a_between.spans > 0));
 	}
 
+	// With the built-in table's names only.
+	inline std::string Describe(const Between& a_between, std::string_view a_span, const Evidence& a_evidence)
+	{
+		const auto first = a_between.firstProbe && *a_between.firstProbe < Probes::COUNT ? Probes::PROBES[*a_between.firstProbe].name : std::string_view{};
+		return Describe(a_between, a_span, first, a_evidence);
+	}
+
 	// --- the command's words ---
 
-	// "all", or names split by commas (a name the table lacks: nothing, and a_bad names it).
-	inline std::optional<std::vector<std::size_t>> ParseProbes(std::string_view a_text, std::string* a_bad = nullptr)
+	// The words of a probe list: split at commas and spaces, so `a, b` and `a,b` are the same list.
+	inline std::vector<std::string_view> ProbeWords(std::string_view a_text)
+	{
+		std::vector<std::string_view> out;
+		while (!a_text.empty()) {
+			const auto start = a_text.find_first_not_of(", \t");
+			if (start == std::string_view::npos) {
+				break;
+			}
+			a_text.remove_prefix(start);
+			const auto end = a_text.find_first_of(", \t");
+			out.push_back(a_text.substr(0, end));
+			a_text.remove_prefix(end == std::string_view::npos ? a_text.size() : end);
+		}
+		return out;
+	}
+
+	// "all" (a_all probes: 0 up to it), or a list of words each a_find turns into a probe number (a word it can't: nothing,
+	// a_bad says why or names the word). Numbers once each, in the list's order.
+	template <class Find>
+	std::optional<std::vector<std::size_t>> ParseProbes(std::string_view a_text, std::size_t a_all, Find&& a_find, std::string* a_bad = nullptr)
 	{
 		std::vector<std::size_t> out;
-		if (a_text == "all") {
-			for (std::size_t i = 0; i < Probes::COUNT; ++i) {
+		const auto               words = ProbeWords(a_text);
+		if (words.size() == 1 && words[0] == "all") {
+			for (std::size_t i = 0; i < a_all; ++i) {
 				out.push_back(i);
 			}
 			return out;
 		}
-		while (!a_text.empty()) {
-			const auto comma = a_text.find(',');
-			const auto name = a_text.substr(0, comma);
-			a_text.remove_prefix(comma == std::string_view::npos ? a_text.size() : comma + 1);
-			if (name.empty()) {
-				continue;
-			}
-			const auto i = Probes::Find(name);
-			if (i == Probes::COUNT) {
+		for (const auto word : words) {
+			std::string                why;
+			const std::optional<std::size_t> i = a_find(word, why);
+			if (!i) {
 				if (a_bad) {
-					*a_bad = name;
+					*a_bad = why.empty() ? std::string{ word } : why;
 				}
 				return std::nullopt;
 			}
-			if (std::ranges::find(out, i) == out.end()) {
-				out.push_back(i);
+			if (std::ranges::find(out, *i) == out.end()) {
+				out.push_back(*i);
 			}
 		}
 		if (out.empty()) {
@@ -633,6 +666,15 @@ namespace Trace
 			return std::nullopt;
 		}
 		return out;
+	}
+
+	// The built-in table's probes only: "all", or names.
+	inline std::optional<std::vector<std::size_t>> ParseProbes(std::string_view a_text, std::string* a_bad = nullptr)
+	{
+		return ParseProbes(a_text, Probes::COUNT, [](std::string_view a_word, std::string&) -> std::optional<std::size_t> {
+			const auto i = Probes::Find(a_word);
+			return i < Probes::COUNT ? std::optional{ i } : std::nullopt;
+		}, a_bad);
 	}
 
 	// A form ID as the command takes them: hex, with or without 0x. Nothing for 0 or anything else.
