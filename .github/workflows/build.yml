@@ -1,4 +1,4 @@
-# Builds the plugin and the unit tests on GitHub's Windows machines and runs every test, so branches don't all compile on
+# Builds the plugin for each game, and the unit tests, on GitHub's Windows machines and runs every test, so branches don't all compile on
 # the maintainer's PC. Only people with write access can start it: it runs on their pushes to a branch other than main,
 # and by hand (Actions > Build > Run workflow, or `gh workflow run build.yml -f ref=<ref>`), never for pull requests, so a
 # fork can't spend build time. By hand it builds only this repository's own branches, tags and commits on them: never a
@@ -13,7 +13,7 @@
 # land in main's. So main's scope stays empty (vet.yml fails a vet if it isn't) and only the owner's own pushes to a
 # branch ever restore what that branch's builds wrote; a run by hand builds without it.
 # Every other workflow is cache-free. (The repository is private on the free plan: Windows minutes count double, and the
-# cache saves the commonlibf4 and spdlog builds on every push after a branch's first.)
+# cache saves both CommonLibs' and spdlog's builds on every push after a branch's first.)
 name: Build
 run-name: Build ${{ inputs.ref || github.head_ref || github.ref_name }}
 
@@ -115,6 +115,29 @@ jobs:
           & build/windows/x64/releasedbg/UnitTests.exe | Tee-Object -FilePath tests.log
           exit $LASTEXITCODE
 
+      # The Skyrim build, in a folder of its own. Its hashes have another name: the rig reads the BUILD-HASH lines, and only
+      # the Fallout 4 plugin goes on it.
+      - name: Configure and build for Skyrim
+        shell: pwsh
+        run: |
+          xmake f -c -y -m releasedbg -a x64 -p windows --game=skyrim -o build-skyrim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          xmake build -y
+          exit $LASTEXITCODE
+
+      - name: Print the Skyrim plugin's hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd build-skyrim/windows/x64/releasedbg
+          sha256sum "$PLUGIN.dll" "$PLUGIN.pdb" | tee "$PLUGIN.sha256" | sed 's/^/SKYRIM-HASH /'
+
+      - name: Unit tests for Skyrim
+        shell: pwsh
+        run: |
+          & build-skyrim/windows/x64/releasedbg/UnitTests.exe | Tee-Object -FilePath tests-skyrim.log
+          exit $LASTEXITCODE
+
       - name: Name the artifact
         if: always()
         shell: pwsh
@@ -137,3 +160,7 @@ jobs:
             build/windows/x64/releasedbg/${{ env.PLUGIN }}.sha256
             build/windows/x64/releasedbg/UnitTests.exe
             tests.log
+            build-skyrim/windows/x64/releasedbg/${{ env.PLUGIN }}.dll
+            build-skyrim/windows/x64/releasedbg/${{ env.PLUGIN }}.pdb
+            build-skyrim/windows/x64/releasedbg/${{ env.PLUGIN }}.sha256
+            tests-skyrim.log

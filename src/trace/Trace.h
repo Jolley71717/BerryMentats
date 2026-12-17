@@ -13,7 +13,7 @@
 // in what order against each other and against other plugins' marks (Mark.h), counted while the game runs so a fix is
 // proved on the rig rather than inferred from the decompile.
 //
-// Self-contained: it knows the game through CommonLibF4 and its own probe table (Probes.h) only, and everything else
+// Self-contained: it knows the game through Game.h and the game's own probe table (Probes.h) only, and everything else
 // through its Host and its Command. Built as its own library (xmake's TraceCore) that the plugin links; the
 // unit tests take its game-free headers.
 // Nothing is patched until Command("on ...") names probes, and with recording off each probe costs one byte read.
@@ -34,7 +34,7 @@ namespace Trace
 	[[nodiscard]] bool WantsPlayers();
 	void               SetPlayers(std::span<const std::uint32_t> a_formIds);
 
-	// An F4SE message for the trace (Mark.h), as the plugin's listener hands it over.
+	// An F4SE or SKSE message for the trace (Mark.h), as the plugin's listener hands it over.
 	void OnMessage(std::uint32_t a_type, const void* a_data, std::uint32_t a_length);
 
 	// What the trace can say while the game crashes, on whatever thread faulted: plain reads, no lock, no allocation
@@ -42,7 +42,7 @@ namespace Trace
 	struct CrashFacts
 	{
 		bool           recording = false;
-		std::uint32_t  frame = 0;      // BSGraphics::State::frameCount, 0 before the first probe went in
+		std::uint32_t  frame = 0;      // BSGraphics::State's frameCount, 0 before the first probe went in
 		std::uint64_t  rows = 0;       // ring rows written since the last clear
 		std::uint64_t  dropped = 0;    // of them, written over
 		std::uintptr_t stubs = 0;      // the probes' stubs' memory, 0 before the first `on`

@@ -1,17 +1,42 @@
--- The plugin's name: the DLL (NAME.dll), its ini beside it (NAME.ini), F4SE's name for it, and with it its log and its
--- rows file. src/trace/Mark.h's RECEIVER spells it for the C++ and a unit test holds the two equal: a rename changes
--- both, and the README's title.
+-- The plugin's name: the DLL (NAME.dll), its ini beside it (NAME.ini), the script extender's name for it, and with it its
+-- log and its rows file. The same in both games (each loads only its own: F4SE and SKSE look for exports of their own).
+-- src/trace/Mark.h's RECEIVER spells it for the C++ and a unit test holds the two equal: a rename changes both, and the
+-- README's title.
 local NAME = "BerryMentats"
 
--- the C/C++ runtime is linked statically (/MT, /MTd in debug) into every target and every package (spdlog, CommonLibF4):
--- a player's PC then needs no Visual C++ Redistributable newer than the game's. Set before the includes so CommonLibF4's
+-- the C/C++ runtime is linked statically (/MT, /MTd in debug) into every target and every package (spdlog, CommonLib):
+-- a player's PC then needs no Visual C++ Redistributable newer than the game's. Set before the includes so CommonLib's
 -- targets get it too; xmake passes the same default to the packages.
 set_policy("build.c++.msvc.runtime", "MT")
 
--- Only the plugin needs CommonLibF4 (and MSVC); on Linux (tests.yml) the unit tests are built with gcc and the plugin is
+-- The game this configuration builds for: xmake f --game=fallout4 (the default) or --game=skyrim. Each has its own
+-- CommonLib, and the two can't be in one configuration (both name their rules the same), so each is configured on its own;
+-- -o build-skyrim, say, keeps both builds.
+option("game")
+    set_default("fallout4")
+    set_showmenu(true)
+    set_values("fallout4", "skyrim")
+    set_description("The game to build the plugin and the tests for")
+option_end()
+local SKYRIM = get_config("game") == "skyrim"
+local GAME = SKYRIM and "skyrim" or "fallout4"
+
+-- Only the plugin needs a CommonLib (and MSVC); on Linux (tests.yml) the unit tests are built with gcc and the plugin is
 -- skipped.
 if is_plat("windows") then
-    includes("lib/commonlibf4")
+    if SKYRIM then
+        includes("lib/commonlibsse-ng")
+        -- Other defaults for two of its options: no Skyrim VR (it would need the OpenVR headers) and no "patch safety" (it
+        -- downloads MinHook). Both can still be given on the xmake f line.
+        option("skyrim_vr")
+            set_default(false)
+        option_end()
+        option("skse_patch_safety")
+            set_default(false)
+        option_end()
+    else
+        includes("lib/commonlibf4")
+    end
 end
 
 set_project(NAME)
@@ -74,31 +99,44 @@ target("TraceDecode")
 target_end()
 
 if is_plat("windows") then
--- the trace core (src/trace, docs/ENGINE-TRACE.md): a library that knows the game only through CommonLibF4 and asks
--- the rest of its Host
+-- the trace core (src/trace, docs/ENGINE-TRACE.md): a library that knows the game only through src/<game>/Game.cpp and
+-- its probe table (src/<game>/game), and asks the rest of its Host
 target("TraceCore")
     set_kind("static")
-    add_deps("commonlibf4", "TraceDecode")
+    add_deps(SKYRIM and "commonlibsse-ng" or "commonlibf4", "TraceDecode")
     analyze()
-    add_files("src/trace/Trace.cpp")
-    add_headerfiles("src/trace/**.h")
-    add_includedirs("src", { public = true })  -- its headers as trace/X.h
+    add_files("src/trace/Trace.cpp", "src/" .. GAME .. "/Game.cpp")
+    add_headerfiles("src/trace/**.h", "src/" .. GAME .. "/game/**.h")
+    add_includedirs("src", "src/" .. GAME, { public = true })  -- its headers as trace/X.h, the game's own as game/X.h
 target_end()
 
--- the plugin, loaded into the game by F4SE
+-- the plugin, loaded into the game by its script extender
 target(NAME)
-    add_rules("commonlibf4.plugin", {
-        name = NAME,
-        description = "Counts and orders the engine's calls in Fallout 4"
-    })
-    -- a build never copies itself into a game folder (CommonLib's rule does, when XSE_FO4_GAME_PATH is set)
-    set_values("commonlib.plugin.install", false)
+    if SKYRIM then
+        add_rules("commonlibsse-ng.plugin", {
+            name = NAME,
+            description = "Counts and orders the engine's calls in Skyrim Special Edition",
+            options = { address_library = true }
+        })
+        -- a build never copies itself into a game folder (the library's rule does, when XSE_TES5_GAME_PATH or
+        -- XSE_TES5_MODS_PATH is set, and has no switch for it): nothing to install
+        on_config(function(target)  -- runs after the rules' own on_config, which add the files
+            target:set("installfiles", {})
+        end)
+    else
+        add_rules("commonlibf4.plugin", {
+            name = NAME,
+            description = "Counts and orders the engine's calls in Fallout 4"
+        })
+        -- a build never copies itself into a game folder (CommonLib's rule does, when XSE_FO4_GAME_PATH is set)
+        set_values("commonlib.plugin.install", false)
+    end
     add_deps("TraceCore")
     analyze()
-    add_files("src/plugin/**.cpp")
-    add_headerfiles("src/plugin/**.h")
-    add_includedirs("src")
-    set_pcxxheader("src/plugin/pch.h")
+    add_files("src/plugin/**.cpp", "src/" .. GAME .. "/Plugin.cpp")
+    add_headerfiles("src/plugin/**.h", "src/" .. GAME .. "/pch.h")
+    add_includedirs("src", "src/" .. GAME)
+    set_pcxxheader("src/" .. GAME .. "/pch.h")
     add_syslinks("shell32", "ole32")  -- the Documents folder (SHGetKnownFolderPath), for the rows file beside the log
 target_end()
 end
@@ -110,9 +148,9 @@ target("UnitTests")
     set_kind("binary")
     add_deps("TraceDecode")
     analyze()
-    add_files("tests/**.cpp")
-    add_headerfiles("tests/**.h")
+    add_files("tests/*.cpp", "tests/" .. GAME .. "/**.cpp")
+    add_headerfiles("tests/*.h", "tests/" .. GAME .. "/**.h")
     set_optimize("none")
     set_pcxxheader("tests/pch.h")
-    add_includedirs("src")  -- trace/X.h and plugin/Text.h: headers with no game dependency
+    add_includedirs("src", "src/" .. GAME, "tests", "tests/" .. GAME)  -- trace/X.h, plugin/Text.h and the game's table: headers with no CommonLib
 target_end()

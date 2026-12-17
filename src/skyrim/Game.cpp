@@ -1,0 +1,86 @@
+#include "trace/Game.h"
+
+#include <RE/Skyrim.h>  // its single headers do not stand alone
+
+#include "trace/Probes.h"
+
+#include <REL/Offset2ID.h>
+
+#include <algorithm>
+#include <array>
+#include <utility>
+#include <vector>
+
+// What the trace core asks of Skyrim Special Edition (trace/Game.h), through CommonLibSSE-NG.
+namespace Trace
+{
+	namespace
+	{
+		using Probes::Kind;
+		using Probes::PROBES;
+
+		// Every patched probe's Address Library ID, spelled out with its +RVA in 1.7.104, in the table's order (marks have
+		// none). AddressesMatch holds the two lists together.
+		constexpr std::array ADDRESSES{
+			REL::ID{ 36564 },  // +658870 Main::Update
+			REL::ID{ 40255 },  // +739A40 Actor::DoReset3D
+			REL::ID{ 39395 },  // +6F6720 AIProcess::Update3DModel
+			REL::ID{ 24731 },  // +3C3B70 NPC_LoadHead
+			REL::ID{ 24727 },  // +3C2EC0 NPC_LoadHeadFile
+			REL::ID{ 25366 },  // +3E7D10 Head_Build
+			REL::ID{ 26837 },  // +433050 Head_PrepareParts
+			REL::ID{ 26838 },  // +433120 BSFaceGenManager::PrepareHeadPartForShaders
+		};
+
+		consteval bool AddressesMatch()
+		{
+			std::size_t next = 0;
+			for (const auto& probe : PROBES) {
+				if (probe.kind == Kind::kMark) {
+					continue;
+				}
+				if (next >= ADDRESSES.size() || ADDRESSES[next].id() != probe.id) {
+					return false;
+				}
+				++next;
+			}
+			return next == ADDRESSES.size();
+		}
+		static_assert(AddressesMatch(), "EngineTrace: ADDRESSES and Probes::PROBES name different IDs");
+	}
+
+	namespace Game
+	{
+		// BSGraphics::State's frameCount, +33363F4 (the State at +33363A0, ID 411479, +0x54): raised by one after each
+		// Present. The count beside it (+0x58) is raised by Main::Update, rendered frame or not.
+		const volatile std::uint32_t* FrameCount()
+		{
+			const auto graphics = RE::BSGraphics::State::GetSingleton();
+			return graphics ? &graphics->GetFrameCount() : nullptr;
+		}
+
+		std::uint32_t FormId(std::uint64_t a_form) { return reinterpret_cast<const RE::TESForm*>(a_form)->GetFormID(); }
+
+		// Offset2ID reads the library CommonLibSSE-NG has loaded already, sorted by offset; here by ID.
+		std::optional<std::uint32_t> OffsetOf(std::uint32_t a_id)
+		{
+			static const auto byId = [] {
+				const REL::Offset2ID                                 offsets;
+				std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
+				out.reserve(offsets.size());
+				for (const auto& m : offsets) {
+					out.emplace_back(m.id, m.offset);
+				}
+				std::ranges::sort(out);
+				return out;
+			}();
+			const auto at = std::ranges::lower_bound(byId, std::pair<std::uint64_t, std::uint64_t>{ a_id, 0 });
+			if (at == byId.end() || at->first != a_id || at->second > UINT32_MAX) {
+				return std::nullopt;
+			}
+			return static_cast<std::uint32_t>(at->second);
+		}
+
+		std::optional<std::uint32_t> BuiltInOffset(std::uint32_t a_id) { return OffsetOf(a_id); }
+	}
+}

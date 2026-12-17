@@ -37,7 +37,7 @@ namespace Plugin::Text
 		std::uint64_t dropped = 0;
 	};
 
-	// The fault's line for the log, laid out as the log's other lines are (CommonLibF4's spdlog pattern
+	// The fault's line for the log, laid out as the log's other lines are (both CommonLibs' spdlog pattern
 	// "[%T.%e] [%=5t] [%L] %v", Windows' line end), into a_out; its length. Written while the game may be crashing, so no
 	// allocation, no locale and no lock: std::to_chars and copies only. Cut short, never overrun, when a_out is small.
 	inline std::size_t FaultLine(std::span<char> a_out, const Fault& a_fault) noexcept

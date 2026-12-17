@@ -69,16 +69,16 @@ jobs:
       contents: read
     steps:
       # A PR's run checks out GitHub's merge of the PR into main. The Linux build needs only Zydis (lib/zydis and its own
-      # submodule Zycore); the names check reads CommonLibF4's IDs.h, so lib/commonlibf4 comes without its submodules.
+      # submodule Zycore); the names check reads both CommonLibs' sources, so they come without their submodules.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Fetch Zydis and CommonLibF4 (their public repositories, at the commits this tree pins)
+      - name: Fetch Zydis and the CommonLibs (their public repositories, at the commits this tree pins)
         run: |
           set -euo pipefail
-          git submodule update --init --depth 1 lib/zydis lib/commonlibf4
+          git submodule update --init --depth 1 lib/zydis lib/commonlibf4 lib/commonlibsse-ng
           git -C lib/zydis submodule update --init --depth 1 dependencies/zycore
 
       # No caches, restored or saved (its cache inputs all default to off).
@@ -108,8 +108,9 @@ jobs:
           '
           for script in .github/scripts/*.py; do python3 -I -m py_compile "$script"; done
 
-      # src/trace/CommonLibNames.h is generated from lib/commonlibf4 (tools/names.lua): it must match the pinned commit.
-      - name: The shipped name table is CommonLibF4's
+      # src/<game>/game/CommonLibNames.h is generated from the game's CommonLib (tools/names.lua): it must match the pinned
+      # commit.
+      - name: The shipped name tables are the CommonLibs'
         run: xmake l tools/names.lua --check
 
       - name: Build and run the unit tests
@@ -118,21 +119,30 @@ jobs:
           xmake f -y -p linux -m releasedbg --cc=gcc-14 --cxx=g++-14 --ld=g++-14
           xmake build -y UnitTests
           xmake run UnitTests 2>&1 | tee tests.log
-          exit "${PIPESTATUS[0]}"
+
+      - name: Build and run the unit tests for Skyrim
+        run: |
+          set -euo pipefail
+          xmake f -c -y -p linux -m releasedbg --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --game=skyrim -o build-skyrim
+          xmake build -y UnitTests
+          xmake run UnitTests 2>&1 | tee tests-skyrim.log
 
       - name: Summary
         if: always()
         run: |
           {
-            if [ -f tests.log ]; then
-              tail -n 1 tests.log
-              if grep -qE '^(FAILED|FIXED\?)' tests.log; then
-                echo
-                echo '```'
-                grep -E '^(FAILED|FIXED\?)' tests.log | sed -n 1,100p
-                echo '```'
+            for log in tests.log tests-skyrim.log; do
+              if [ -f "$log" ]; then
+                echo "$log: $(tail -n 1 "$log")"
+                if grep -qE '^(FAILED|FIXED\?)' "$log"; then
+                  echo
+                  echo '```'
+                  grep -E '^(FAILED|FIXED\?)' "$log" | sed -n 1,100p
+                  echo '```'
+                fi
+              else
+                echo "No $log: a step before it failed (see the log)."
               fi
-            else
-              echo "No test log: the build failed (see the log)."
-            fi
+              echo
+            done
           } >> "$GITHUB_STEP_SUMMARY"

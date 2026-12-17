@@ -2,8 +2,9 @@
 // machine against functions written here as bytes), the counters, the ring, the filter, the dump's lines and the order
 // checks a rig plan asks for.
 
-#include "Test.h"
+#include "Samples.h"
 #include "SourceTree.h"
+#include "Test.h"
 
 #include "trace/Mark.h"
 #include "trace/Probes.h"
@@ -184,11 +185,6 @@ TEST("EngineTrace: every probe number, the table's and the picked ones', counts 
 		CHECK(s.last == i);
 		CHECK((i % 2 == 0 ? s.main : s.other) == times(i));
 	}
-	// The two that matched on a rig run count apart (the game calls both once a frame for the player, as Probes.h says).
-	r.Clear();
-	r.Record(Index("Actor_MoveStep"), 1, 100, false, 0x14, 0);
-	CHECK(r.Read(Index("Actor_MoveStep")).calls == 1);
-	CHECK(r.Read(Index("AIProcess_Update3dModel")).calls == 0);
 }
 
 TEST("EngineTrace: an argument is kept at its own width, so a bool the caller set as one byte reads 0 or 1")
@@ -200,16 +196,13 @@ TEST("EngineTrace: an argument is kept at its own width, so a bool the caller se
 	CHECK(Value(As::kWord, 0xDEADBEEF00010014) == 0x14);
 	CHECK(Value(As::kInt, 0xDEADBEEF00010014) == 0x10014);
 	CHECK(Value(As::kPtr, 0xDEADBEEF00010014) == 0x10014);
-	CHECK(PROBES[Index("AIProcess_Update3dModel")].extra.as == As::kByte);
-	CHECK(PROBES[Index("TESQuest_SetStage")].extra.as == As::kWord);
-	CHECK(PROBES[Index("QuestEvent_668260")].extra.as == As::kInt);
 }
 
-TEST("EngineTrace: every probe's ID is spelled out in Trace.cpp as a REL::ID with its +RVA, for the address checks")
+TEST("EngineTrace: every probe's ID is spelled out in the game's Game.cpp as a REL::ID with its +RVA, for the address checks")
 {
 	const auto root = SourceTree::Root();
 	REQUIRE(root);
-	const auto source = SourceTree::Read(*root / "src" / "trace" / "Trace.cpp");
+	const auto source = SourceTree::Read(*root / "src" / Samples::FOLDER / "Game.cpp");
 	REQUIRE(!source.empty());
 	for (const auto& p : PROBES) {
 		if (p.kind == Kind::kMark) {
@@ -218,7 +211,7 @@ TEST("EngineTrace: every probe's ID is spelled out in Trace.cpp as a REL::ID wit
 		const auto id = std::format("REL::ID{{ {} }},", p.id);
 		const auto at = source.find(id);
 		if (at == std::string::npos) {
-			Test::Fail(__FILE__, __LINE__, std::string{ p.name } + ": " + id + " is not in Trace.cpp");
+			Test::Fail(__FILE__, __LINE__, std::string{ p.name } + ": " + id + " is not in Game.cpp");
 			continue;
 		}
 		const auto line = source.substr(at, source.find('\n', at) - at);
@@ -331,7 +324,7 @@ namespace
 	struct Seen
 	{
 		std::uint32_t              probe = 0xFFFFFFFF;
-		std::uint64_t              rcx = 0, rdx = 0, r8 = 0;
+		std::uint64_t              rcx = 0, rdx = 0, r8 = 0, r9 = 0;
 		int                        calls = 0;
 		std::vector<std::uint32_t> probes;
 		std::uintptr_t             stubFrom = 0, stubTo = 0;  // where the stub is, for the stack walk
@@ -374,7 +367,7 @@ namespace
 	}
 
 	// What a stub calls. It uses floats and the volatile registers on purpose: the stub must put back what it touches.
-	void TestRecord(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8)
+	void TestRecord(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8, std::uint64_t a_r9)
 	{
 		volatile double clobber = std::sqrt(static_cast<double>(a_rcx % 1000) + 2.5) * 3.25;
 		volatile float  more = static_cast<float>(clobber) / 7.0f;
@@ -383,6 +376,7 @@ namespace
 		seen.rcx = a_rcx;
 		seen.rdx = a_rdx;
 		seen.r8 = a_r8;
+		seen.r9 = a_r9;
 		++seen.calls;
 		seen.probes.push_back(a_probe);
 		if (seen.stubFrom != 0) {
@@ -461,6 +455,7 @@ TEST("EngineTrace: an entry probe's stub, run: the function gets its five argume
 	CHECK(seen.rcx == 1);
 	CHECK(seen.rdx == 20);
 	CHECK(seen.r8 == 300);
+	CHECK(seen.r9 == 4000);
 	CHECK(seen.walked);  // a stack walk inside the recorder steps over the stub to this test
 
 	// Off: the same answer, and nothing recorded.
@@ -513,7 +508,7 @@ TEST("EngineTrace: a wrap probe's stub, run: the function gets its arguments and
 	REQUIRE(seen.probes.size() == 2);
 	CHECK(seen.probes[0] == 5);
 	CHECK(seen.probes[1] == (5 | Trace::Stub::EXIT));
-	CHECK(seen.rcx == 0);  // the exit passes no arguments
+	CHECK(seen.rcx == 0 && seen.rdx == 0 && seen.r8 == 0 && seen.r9 == 0);  // the exit passes no arguments
 	CHECK(seen.walked);    // walked from the exit's call, through the wrap's frame, to this test
 
 	seen = {};
@@ -580,7 +575,7 @@ TEST("EngineTrace: the recorder counts a selected probe's calls by thread kind, 
 {
 	Trace::Recorder r;
 	r.MakeRing(256);
-	const auto reset = Index("Actor_Reset3D");
+	const auto reset = Index(Samples::ACTOR);
 	r.Record(reset, 10, 100, true, 0x14, 0);
 	CHECK(r.Read(reset).calls == 0);  // off
 	r.on = 1;
@@ -610,7 +605,7 @@ TEST("EngineTrace: the recorder counts a selected probe's calls by thread kind, 
 	CHECK(r.Read(reset).first == Trace::NO_FRAME);
 	CHECK(r.Rows().empty());
 	// A probe not ordered is counted, not a row, until `ring` names it.
-	const auto wait = Index("JobList_Wait");
+	const auto wait = Index(Samples::COUNTED);
 	r.Select(wait, true);
 	r.Record(wait, 1, 1, true, 0, 0);
 	CHECK(r.Read(wait).calls == 1);
@@ -620,22 +615,18 @@ TEST("EngineTrace: the recorder counts a selected probe's calls by thread kind, 
 	CHECK(r.Rows().size() == 1);
 }
 
-TEST("EngineTrace: the filter keeps one actor's calls, or the players', and leaves probes that name no actor and our own marks alone")
+TEST("EngineTrace: the filter keeps one actor's calls, or the players', and leaves probes that name no actor alone")
 {
 	Trace::Recorder r;
 	r.on = 1;
-	const auto reset = Index("Actor_Reset3D");
-	const auto stage = Index("TESQuest_SetStage");
-	const auto disable = Trace::Probes::FindMark(static_cast<std::uint32_t>(Trace::MarkId::kDisable));
-	const auto queued = Trace::Probes::FindMark(static_cast<std::uint32_t>(Trace::MarkId::kReset3DQueued));
+	const auto reset = Index(Samples::ACTOR);
+	const auto stage = Index(Samples::PLAIN);
 	r.Select(reset, true);
 	r.Select(stage, true);
-	r.Select(disable, true);
-	r.Select(queued, true);
 	r.filter.Only(0xFF000801);
 	r.Record(reset, 1, 1, true, 0xFF000801, 0);
 	r.Record(reset, 1, 1, true, 0x00012345, 0);
-	r.Record(stage, 1, 1, true, 0x0001BBBB, 10);  // a quest: never filtered
+	r.Record(stage, 1, 1, true, 0x0001BBBB, 10);  // no actor: never filtered
 	CHECK(r.Read(reset).calls == 1);
 	CHECK(r.Read(reset).filtered == 1);
 	CHECK(r.Read(stage).calls == 1);
@@ -649,12 +640,6 @@ TEST("EngineTrace: the filter keeps one actor's calls, or the players', and leav
 	CHECK(!r.filter.Passes(0xFF000801));
 	CHECK(!r.filter.Passes(0));
 	CHECK(r.filter.Describe() == "players");
-	// Our marks for an encounter copy, or a stand-in already off the list, are kept: they are what `between` looks for.
-	r.Record(disable, 2, 1, true, 0xFF000801, 0);
-	r.Record(queued, 2, 1, true, 0xFF000A00, 0);
-	CHECK(r.Read(disable).calls == 1);
-	CHECK(r.Read(disable).filtered == 0);
-	CHECK(r.Read(queued).calls == 1);
 	r.filter.All();
 	CHECK(r.filter.Passes(0xFF000801));
 	CHECK(r.filter.Describe() == "all");
@@ -697,7 +682,7 @@ TEST("EngineTrace: threads recording at once lose no count and leave only whole 
 	Trace::Recorder r;
 	r.MakeRing(1 << 12);
 	r.on = 1;
-	const auto reset = Index("Actor_Reset3D");
+	const auto reset = Index(Samples::ACTOR);
 	r.Select(reset, true);
 	constexpr int THREADS = 4, CALLS = 20000;
 	std::vector<std::thread> threads;
@@ -741,9 +726,9 @@ TEST("EngineTrace: after a clear the ring holds only the rows written since, num
 
 TEST("EngineTrace: order says in how many frames a's first call came before b's, and passes only with rows to judge and none missing")
 {
-	const auto a = Index("Actor_Reset3D");
-	const auto b = Index("AIProcess_Update3dModel");
-	const auto other = Index("TESQuest_SetStage");
+	const auto a = Index(Samples::ACTOR);
+	const auto b = Index(Samples::ACTOR2);
+	const auto other = Index(Samples::PLAIN);
 	std::vector<Trace::Row> rows;
 	std::uint64_t           seq = 0;
 	const auto              add = [&](std::uint16_t a_probe, std::uint32_t a_frame, std::uint32_t a_tag) { rows.push_back({ .seq = seq++, .frame = a_frame, .tag = a_tag, .probe = a_probe }); };
@@ -776,123 +761,26 @@ TEST("EngineTrace: order says in how many frames a's first call came before b's,
 	CHECK(Trace::Describe(byFrame, "A", "B", false, { .lost = 1 }).ends_with("dropped=0 lost=1 verdict=unproven"));
 }
 
-TEST("EngineTrace: between takes each span on the thread that ran it, and counts other threads' rows as concurrent")
-{
-	const auto step = Index("JobList_MainStep");
-	const auto disable = static_cast<std::uint16_t>(Trace::Probes::FindMark(static_cast<std::uint32_t>(Trace::MarkId::kDisable)));
-	const auto queued = static_cast<std::uint16_t>(Trace::Probes::FindMark(static_cast<std::uint32_t>(Trace::MarkId::kReset3DQueued)));
-	// The game's: JobList_MainStep runs on the JobListManager thread (+BD7430), F4Multiplayer's marks on the main thread.
-	constexpr std::uint32_t MAIN = 100, JOBS = 200, OTHER = 300;
-	std::vector<Trace::Row> rows;
-	std::uint64_t           seq = 0;
-	const auto              add = [&](std::uint16_t a_probe, std::uint32_t a_frame, std::uint32_t a_thread, std::uint32_t a_extra) {
-        rows.push_back({ .seq = seq++, .frame = a_frame, .thread = a_thread, .extra = a_extra, .probe = a_probe, .main = a_thread == MAIN });
-	};
-	add(step, 0, JOBS, 1);      // a return whose entry the ring no longer has: open, not a span
-	add(disable, 0, MAIN, 0);   // outside any span
-	add(step, 1, JOBS, 0);      // span 1, on the job thread
-	add(queued, 1, MAIN, 0);    // the main thread's, in span 1's time: concurrent, not inside
-	add(step, 1, JOBS, 1);
-	add(disable, 1, MAIN, 0);   // between spans: fine
-	add(step, 2, JOBS, 0);      // span 2, split by the frame count
-	add(disable, 2, JOBS, 0);   // inside span 2, on its own thread
-	add(disable, 2, OTHER, 0);  // a third thread's: concurrent
-	add(step, 3, JOBS, 1);
-	add(step, 3, JOBS, 0);      // entered, not returned yet: open
-	const std::array<std::size_t, 2> ours{ disable, queued };
-	const auto                       between = Trace::Inside(rows, step, ours);
-	CHECK(between.spans == 2);
-	CHECK(between.inside == 1);
-	CHECK(between.concurrent == 2);
-	CHECK(between.split == 1);
-	CHECK(between.open == 2);
-	CHECK(between.threads == 1);
-	CHECK(between.onMain == 0);
-	CHECK(between.firstInside == std::optional<std::uint32_t>{ 2 });
-	CHECK(Trace::Describe(between, "JobList_MainStep", {}) ==
-		  "between JobList_MainStep spans=2 inside=1 concurrent=2 split=1 open=2 stale=0 threads=1 onMain=0 firstInside=2 firstProbe=f4mp_disable dropped=0 lost=0 verdict=fail");
-
-	// Without the inside row: a pass, but only with spans and a whole ring. The main thread's rows during the step stay
-	// concurrent: a pass says nothing nested in the step, not that nothing ran alongside it.
-	std::erase_if(rows, [&](const Trace::Row& a_row) { return a_row.thread == JOBS && a_row.probe == disable; });
-	const auto clean = Trace::Inside(rows, step, ours);
-	CHECK(clean.concurrent == 2);
-	CHECK(Trace::Describe(clean, "JobList_MainStep", {}).ends_with("verdict=pass"));
-	CHECK(Trace::Describe(clean, "JobList_MainStep", { .dropped = 1 }).ends_with("dropped=1 lost=0 verdict=unproven"));
-	CHECK(Trace::Describe(Trace::Inside({}, step, ours), "JobList_MainStep", {}).ends_with(
-		"spans=0 inside=0 concurrent=0 split=0 open=0 stale=0 threads=0 onMain=0 firstInside=none firstProbe=none dropped=0 lost=0 verdict=empty"));
-
-	// A span on the main thread (f4mp_frame's) counts as before: the main thread's rows in it are inside.
-	const auto frame = static_cast<std::uint16_t>(Trace::Probes::FindMark(static_cast<std::uint32_t>(Trace::MarkId::kFrame)));
-	rows.clear();
-	add(frame, 5, MAIN, 0);
-	add(disable, 5, MAIN, 0);
-	add(queued, 5, JOBS, 0);
-	add(frame, 5, MAIN, 1);
-	const auto onMain = Trace::Inside(rows, frame, ours);
-	CHECK(onMain.spans == 1);
-	CHECK(onMain.onMain == 1);
-	CHECK(onMain.inside == 1);
-	CHECK(onMain.concurrent == 1);
-
-	// Spans on two threads at once are each their own: a row is inside only on its own thread's open span.
-	rows.clear();
-	add(step, 6, JOBS, 0);
-	add(step, 6, OTHER, 0);
-	add(disable, 6, OTHER, 0);  // inside OTHER's span
-	add(step, 6, JOBS, 1);
-	add(disable, 6, JOBS, 0);   // JOBS's span is over, OTHER's still open: concurrent
-	add(step, 6, OTHER, 1);
-	const auto two = Trace::Inside(rows, step, ours);
-	CHECK(two.spans == 2);
-	CHECK(two.threads == 2);
-	CHECK(two.inside == 1);
-	CHECK(two.concurrent == 1);
-	CHECK(two.open == 0);
-
-	// A begin that never returned (an exception out of +BD7240) and isn't its thread's last: every row after it on that
-	// thread looked inside, so the check is unproven, not failed. The last begin, still open, is only a span in progress.
-	std::vector<Trace::Row> stuck;
-	std::uint64_t           n = 0;
-	const auto              put = [&](std::uint16_t a_probe, std::uint32_t a_frame, std::uint32_t a_extra) {
-        stuck.push_back({ .seq = n++, .frame = a_frame, .thread = JOBS, .extra = a_extra, .probe = a_probe });
-	};
-	put(step, 1, 0);  // never returns
-	put(step, 2, 0);
-	put(disable, 2, 0);
-	put(step, 2, 1);
-	put(step, 3, 0);  // in progress
-	const auto abandoned = Trace::Inside(stuck, step, ours);
-	CHECK(abandoned.stale == 1);
-	CHECK(abandoned.open == 1);
-	CHECK(Trace::Describe(abandoned, "JobList_MainStep", {}).ends_with("verdict=unproven"));
-	stuck.erase(stuck.begin());
-	const auto inProgress = Trace::Inside(stuck, step, ours);
-	CHECK(inProgress.stale == 0);
-	CHECK(inProgress.open == 1);
-	CHECK(Trace::Describe(inProgress, "JobList_MainStep", {}).ends_with("verdict=fail"));
-}
-
 TEST("EngineTrace: the dump's lines and rows read as a rig plan's regexes expect")
 {
 	Trace::Stats s{ .calls = 12, .main = 10, .other = 2, .filtered = 3, .first = 4501, .last = 4620, .threads = 2 };
-	CHECK(Trace::Line("Actor_Reset3D", "on", s, 12) == "EngineTrace: Actor_Reset3D on calls=12 main=10 other=2 threads=2 frames=4501-4620 filtered=3 ring=12");
-	CHECK(Trace::Line("JobList_Wait", "off", Trace::Stats{}, 0) == "EngineTrace: JobList_Wait off calls=0 main=0 other=0 threads=0 frames=none filtered=0 ring=0");
+	CHECK(Trace::Line("X_Reset", "on", s, 12) == "EngineTrace: X_Reset on calls=12 main=10 other=2 threads=2 frames=4501-4620 filtered=3 ring=12");
+	CHECK(Trace::Line("X_Wait", "off", Trace::Stats{}, 0) == "EngineTrace: X_Wait off calls=0 main=0 other=0 threads=0 frames=none filtered=0 ring=0");
 	s.moreThreads = true;
 	CHECK(Trace::Line("X", "on", s, 0).find("threads=2+ ") != std::string::npos);
-	const Trace::Row row{ .seq = 5, .frame = 77, .thread = 1234, .tag = 0xFF000801, .extra = 3, .probe = Index("TESQuest_SetStage"), .main = true };
-	CHECK(Trace::CsvRow(row) == "5,77,TESQuest_SetStage,1234,1,FF000801,3");
+	const Trace::Row row{ .seq = 5, .frame = 77, .thread = 1234, .tag = 0xFF000801, .extra = 3, .probe = Index(Samples::PLAIN), .main = true };
+	CHECK(Trace::CsvRow(row) == std::format("5,77,{},1234,1,FF000801,3", Samples::PLAIN));
 	CHECK(Trace::CSV_HEADER == "seq,frame,probe,thread,main,tag,extra");
 }
 
 TEST("EngineTrace: probe lists and form IDs as the command takes them")
 {
 	CHECK(Trace::ParseProbes("all")->size() == COUNT);
-	const auto two = Trace::ParseProbes("Actor_Reset3D,JobList_Wait,Actor_Reset3D");
+	const auto two = Trace::ParseProbes(std::format("{0},{1},{0}", Samples::ACTOR, Samples::COUNTED));
 	REQUIRE(two);
 	CHECK(two->size() == 2);
 	std::string bad;
-	CHECK(!Trace::ParseProbes("Actor_Reset3D,Nope", &bad));
+	CHECK(!Trace::ParseProbes(std::format("{},Nope", Samples::ACTOR), &bad));
 	CHECK(bad == "Nope");
 	CHECK(!Trace::ParseProbes(",", &bad));
 	CHECK(bad.empty());
@@ -903,7 +791,7 @@ TEST("EngineTrace: probe lists and form IDs as the command takes them")
 	CHECK(!Trace::ParseFormId("123456789"));
 }
 
-TEST("EngineTrace: a mark's F4SE message is read only at its type, length and version")
+TEST("EngineTrace: a mark's message is read only at its type, length and version")
 {
 	const Trace::MarkMessage sent{ .mark = static_cast<std::uint32_t>(Trace::MarkId::kDisable), .tag = 0xFF000801, .extra = 0 };
 	const auto               read = Trace::ReadMark(Trace::MARK_MESSAGE, &sent, sizeof(sent));

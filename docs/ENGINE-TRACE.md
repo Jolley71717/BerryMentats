@@ -12,9 +12,15 @@ It is a developer's tool: installing the plugin is the opt-in. Even then nothing
 Below, `<plugin>` is the plugin's name, its DLL's file name without `.dll` (src/trace/Mark.h's `RECEIVER`). Its log
 is `<plugin>.log` in `Documents\My Games\Fallout4\F4SE`, its ini `Data\F4SE\Plugins\<plugin>.ini`.
 
+## The two games
+
+The plugin is built for Fallout 4 1.11.240 (F4SE) or for Skyrim Special Edition 1.7.104 (SKSE) from one source, under
+one name. What this page says of how a probe runs, the recorder, the verbs and the verdicts holds for both. Its examples
+and addresses are Fallout 4's unless they say otherwise. What differs in Skyrim is in ["In Skyrim"](#in-skyrim).
+
 ## Probes
 
-The built-in probes are compiled in (`src/trace/Probes.h`). Each was read in the game's own code (1.11.240,
+The built-in probes are compiled in (`src/<game>/game/ProbeTable.h`). Each was read in the game's own code (1.11.240,
 decompiled) before it went in: its prologue, that no jump lands inside the bytes it moves, and what its arguments are.
 The table's comment gives each one's evidence by +RVA. Any other function can be picked by ID
 (["Probes picked by ID"](#probes-picked-by-id)). Kinds:
@@ -88,7 +94,7 @@ one call of the hook is one call of the game's function.
 A word of `enginetrace on` or `sProbes` that is no built-in probe is looked up, in this order, as:
 
 - an Address Library ID (`2200919`, or `ID_2200919`, the name a picked probe without one lists as);
-- a name CommonLibF4 gives one function (`Actor::Reset3D`). `src/trace/CommonLibNames.h` holds the 930 functions
+- a name CommonLibF4 gives one function (`Actor::Reset3D`). `src/fallout4/game/CommonLibNames.h` holds the 930 functions
   CommonLibF4 calls by ID, generated from its headers by `xmake l tools/names.lua` (`--check` says whether it is up to
   date with `lib/commonlibf4`; the Linux tests run that). A name CommonLibF4 gives more than one ID is refused: pick one
   by ID;
@@ -140,7 +146,7 @@ memory or trampoline is changed.
 ### How a probe runs
 
 An entry, call or slot stub never wraps the engine's function. It saves every volatile register and the flags, calls
-the recorder with the probe's number and the first three argument registers, puts everything back, runs the moved
+the recorder with the probe's number and the four argument registers, puts everything back, runs the moved
 instructions (an entry probe) and jumps on. The function then runs with exactly the arguments, stack and return
 address its caller gave it, and returns its own value straight to that caller. So one stub serves every signature,
 float and stack arguments included (the unit tests run stubs against functions written as bytes to prove it). A moved
@@ -344,20 +350,47 @@ stamp is laid out as the log's other lines, so a view of the log's last seconds 
 - A fast fail (`__fastfail`) ends the process without any exception handler, and so without a line.
 - It isn't the crash flight recorder of the roadmap: it says where and when, not the calls before.
 
+## In Skyrim
+
+- The log and the CSV are in `Documents\My Games\Skyrim Special Edition\SKSE`, the ini beside the DLL in
+  `Data\SKSE\Plugins`. The ini's probes go in at the first frame after SKSE's `kDataLoaded`.
+- The table is short, all entry probes, each read in 1.7.104's own code (`src/skyrim/game/ProbeTable.h` has the
+  evidence): `Main_Update` +658870 (counted, not ordered), `Actor_DoReset3D` +739A40, `AIProcess_Update3DModel` +6F6720,
+  and an NPC's head, step by step: `NPC_LoadHead` +3C3B70, `NPC_LoadHeadFile` +3C2EC0, `Head_Build` +3E7D10,
+  `Head_PrepareParts` +433050 and `Head_PreparePart` +433120 (the face paint step, once for each head part).
+- The head probes are tagged with the NPC's form ID (its actor base: the player's is 7), not the actor's, so
+  `enginetrace only` leaves them alone. A head loaded by `NPC_LoadHeadFile` is a ready-made one from a file and never
+  reaches the paint step; one built by `Head_Build` does when its `extra` is 1.
+- No wrap probe, and no marks: other plugins' messages are listened to, but no mark number is in the table. So `between`
+  has no spans to judge. Examples elsewhere on this page that use them are Fallout 4's.
+- 90,561 of 1.7.104's 93,770 functions plan when picked by ID; nearly all the rest have a branch among their first bytes.
+  The shipped names are the 1007 functions CommonLibSSE-NG calls by ID.
+- The frame call: Main::Update +658870 (ID 36564) runs once a frame on the main thread, and at +659311 (+0xAA1) calls
+  +90A2D0 (ID 442673), which runs the console's queued lines. That call goes through the plugin.
+- The console command takes the place of `GameComment` (or `BetaComment`), as in Fallout 4: their execute functions,
+  +3755C0 and +3755B0, are `mov al,1; ret`.
+- What still has to be tried in the game is in [SKYRIM-TO-TRY.md](SKYRIM-TO-TRY.md).
+- Anywhere but in 1.7.104, or with no Address Library file for it, the plugin says so in its log and patches nothing.
+
 ## How the plugin is built
 
-- `src/trace/` is the trace core, the static library `TraceCore` (xmake.lua). It includes nothing of the plugin's: only
-  CommonLibF4/REX, Windows and the standard library. What it needs from whoever loads it is `Trace::Host`
-  (`src/trace/Host.h`): memory near the game's code for its stubs, log lines, a flush, a file for the rows, and the
-  local names file's text.
+- `src/trace/` is the trace core, the static library `TraceCore` (xmake.lua). It includes nothing of the plugin's and
+  names no game: only Windows and the standard library. What it asks of the game is `src/trace/Game.h`.
+  What it needs from whoever loads it is `Trace::Host` (`src/trace/Host.h`): memory near the game's code for its stubs,
+  log lines, a flush, a file for the rows, and the local names file's text.
+- `src/fallout4/` and `src/skyrim/` are each game's part, the same files in both: `game/ProbeTable.h` (the probes and
+  their evidence), `game/Info.h` (the game's name and version), `game/CommonLibNames.h` (the shipped names),
+  `game/Console.h` (the console's command tables), `Game.cpp` (the core's questions, through the game's CommonLib) and
+  `Plugin.cpp` (the script extender's load, log and messages, and the place of the frame call). `xmake f --game=` picks
+  the folder; CommonLibF4 and CommonLibSSE-NG are never in one build.
 - `src/trace/Decode.cpp` is the static library `TraceDecode`: the exe's .pdata, the plan of a picked probe's first
   instructions and the stacking forms, with the Zydis decoder (`lib/zydis`, its decoder only). It knows nothing of
   the game but bytes, so the unit tests build it on Linux too. `src/trace/Names.h` and `Picks.h` (the name tables, the
   local names file, a probe list's words) are game-free headers.
-- `src/plugin/` is the plugin: `Main.cpp` (the F4SE load, the host, the ini, the messaging listener that hands marks to
-  `Trace::OnMessage`, the frame call and the exception line), `Console.cpp` (the console command) and `Text.h` (their
+- `src/plugin/` is the plugin: `Main.cpp` (the host, the ini, the frame call and the exception line), `Console.cpp`
+  (the console command) and `Text.h` (their
   text handling, covered by the unit tests).
-- The frame call: Main::OnIdle +C339D0 (ID 2228917) runs once a frame on the main thread, and at +C34799 (+0xDC9) calls
+- The frame call in Fallout 4: Main::OnIdle +C339D0 (ID 2228917) runs once a frame on the main thread, and at +C34799 (+0xDC9) calls
   +BB91E0 (ID 4483602) right after the console's queue has run. That call goes through the plugin (its bytes checked
   first): the game's function, then the ini's probes once the data is in, then the trace's 10-second line.
   F4Multiplayer hooks the call before it (+C34794) and another place in OnIdle, never this one.
