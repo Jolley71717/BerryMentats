@@ -10,8 +10,8 @@ what the engine actually runs rather than infer it from a decompile.
 
 It is a developer's tool. Download it from the releases here or from Nexus Mods, or build it from source
 (CONTRIBUTING.md). Version 0.1.0 was tested in Fallout 4 1.11.240 as a plugin of its own, next to other plugins' hooks.
-The Skyrim build is new: it is built from source only, and has not been tested in a game yet
-(docs/SKYRIM-TO-TRY.md lists what to try).
+The Skyrim build is new and built from source only. It has passed its checks in Skyrim 1.7.104
+(docs/SKYRIM-TO-TRY.md lists them), but has not been released yet.
 
 A fan-made tool, not affiliated with or endorsed by Bethesda.
 
@@ -33,9 +33,9 @@ and the CSV work as below, with these differences:
 
 - The DLL goes in `Data\SKSE\Plugins`, the ini and the names file beside it. The log and the CSV are in
   `Documents\My Games\Skyrim Special Edition\SKSE`.
-- It has a short table of its own: `Main_Update`, `Actor_DoReset3D`, `AIProcess_Update3DModel`, and the steps that make
-  an NPC's head: `NPC_LoadHead`, `NPC_LoadHeadFile`, `Head_Build`, `Head_PrepareParts` and `Head_PreparePart` (the face
-  paint step). Any other function goes by its Address Library ID, or by one of the 1007 names CommonLibSSE-NG gives.
+- It has a table of its own, 34 probes: `Main_Update`, `Actor_DoReset3D`, `AIProcess_Update3DModel`, the steps that
+  make an NPC's head down to the face paint step (`NPC_LoadHead` to `Head_PreparePart`), and how a player swims, jumps
+  and lands, mounts and sits (docs/ENGINE-TRACE.md lists them). Any other function goes by its Address Library ID, or by one of the 1007 names CommonLibSSE-NG gives.
 - The table has no wrap probe and no marks, so `between` has no spans to judge there yet.
 
 ## Using it

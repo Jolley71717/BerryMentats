@@ -1,19 +1,22 @@
-# The Skyrim build: what still has to be tried in the game
+# The Skyrim build: the checks in the game
 
-The Skyrim plugin builds, and its tests pass against 1.7.104's own exe on disk. It has never been loaded in the game. Until
-these have been seen to work, say so wherever the build is offered. Use a save you can lose.
+All seven were seen to work in Skyrim Special Edition 1.7.104 (SKSE64 2.3.1), with SkyrimCoop and RaceMenu
+loaded beside it. The same seven passed in Fallout 4 1.11.240 beside F4Multiplayer after the split (its frame check used a probe of its
+own table: Fallout 4 has no `Main_Update`). Run them again after a change to the shared part or to a game's table.
 
 1. **It loads.** With the DLL in `Data\SKSE\Plugins` and nothing asked of it, the game reaches the main menu, and
    `BerryMentats.log` in `Documents\My Games\Skyrim Special Edition\SKSE` has `EngineTrace: for Skyrim Special Edition
    1.7.104`, the console command's line, and no line with `no frame call` or `no command`.
-2. **The console command.** `bm` and `enginetrace list` answer in the console; `list` names eight probes.
+2. **The console command.** `bm` and `enginetrace list` answer in the console; `list` names the table's 34 probes.
 3. **The first probe.** `bm on Main_Update`, wait, `bm status`, `bm dump`: calls climb about once a frame, all on the main
    thread, the `frame=` number moves, and the 10-second line comes (that line proves the frame call).
 4. **The whole table.** `bm on all`, then load a save, walk into a town, `bm off`, `bm dump`: no `refused` line, rows in
    `BerryMentats.csv`.
-5. **A function by ID and by name.** `bm on 24740` and `bm on Actor::SwitchRace` are both put in.
+5. **A function by ID and by name.** `bm on 24740` and `bm on TESObjectREFR::GetScale` are both put in. (A function
+   whose first bytes hold a branch, such as `Actor::SwitchRace`, is refused with that reason: that is right too.)
 6. **The ini.** `sProbes = NPC_LoadHead` under `[Trace]` in `BerryMentats.ini`: put in by itself once the data is loaded.
-7. **Another plugin's hook.** With a plugin that hooks one of the eight places, its probe says `stacked on` and both run.
+7. **Another plugin's hook.** With a plugin that hooks one of the table's places, its probe says `stacked on` and
+   both run (RaceMenu hooks `Head_PreparePart`'s place).
 
 ## Does the face paint step run for a friend's head?
 

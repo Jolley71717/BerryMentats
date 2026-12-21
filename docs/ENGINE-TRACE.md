@@ -380,7 +380,7 @@ stamp is laid out as the log's other lines, so a view of the log's last seconds 
   +90A2D0 (ID 442673), which runs the console's queued lines. That call goes through the plugin.
 - The console command takes the place of `GameComment` (or `BetaComment`), as in Fallout 4: their execute functions,
   +3755C0 and +3755B0, are `mov al,1; ret`.
-- What still has to be tried in the game is in [SKYRIM-TO-TRY.md](SKYRIM-TO-TRY.md).
+- The checks in the game, and what they showed, are in [SKYRIM-TO-TRY.md](SKYRIM-TO-TRY.md).
 - Anywhere but in 1.7.104, or with no Address Library file for it, the plugin says so in its log and patches nothing.
 
 ## How the plugin is built
