@@ -29,6 +29,7 @@ namespace Plugin::Console
 		constexpr std::size_t WIDTH = 200;  // a console line's characters, at most
 
 		std::atomic<std::uint32_t> mainThread{ 0 };
+		bool                       frameCall{ false };  // set once at load: RunQueued runs each frame, so a line can wait for it
 		std::mutex                 queueLock;
 		std::vector<std::string>   queued;  // lines run on another thread, put off to the next frame on the main thread
 
@@ -56,8 +57,12 @@ namespace Plugin::Console
 		{
 			// Trace::Command patches the game's code, so it runs only on the main thread. A line run on another thread (a
 			// test tool's console line, which Skyrim's job threads can run in the world) waits for the next frame's call
-			// (RunQueued) and prints its reply then.
+			// (RunQueued) and prints its reply then. With no frame call nothing would run it, so it is refused at once.
 			if (GetCurrentThreadId() != mainThread.load()) {
+				if (!frameCall) {
+					Print("error: only on the game's main thread (no frame call to run it later)");
+					return;
+				}
 				std::scoped_lock lock{ queueLock };
 				queued.emplace_back(Text::ArgsOf(a_line));
 				return;
@@ -78,9 +83,10 @@ namespace Plugin::Console
 		}
 	}
 
-	std::string Install(std::uint32_t a_mainThread)
+	std::string Install(std::uint32_t a_mainThread, bool a_frameCall)
 	{
 		mainThread = a_mainThread;
+		frameCall = a_frameCall;
 		const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
 		const auto commands = Game::ConsoleCommands();
 		if (const auto table = reinterpret_cast<std::uintptr_t>(commands.data()) - image; table != Game::TABLE_RVA) {

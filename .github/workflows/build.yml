@@ -117,15 +117,22 @@ jobs:
 
       # The Skyrim build, in a folder of its own. Its hashes have another name: the rig reads the BUILD-HASH lines, and only
       # the Fallout 4 plugin goes on it.
+      # Not skipped when a Fallout 4 step failed, so each game's result shows. GITHUB_ACTIONS is hidden from
+      # CommonLibSSE-NG's xmake.lua, which otherwise downloads its prebuilt .lib when its pin is a release tag (CONTRIBUTING:
+      # no downloaded binaries); a source build is what we want.
       - name: Configure and build for Skyrim
+        id: skyrim
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
+          Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
           xmake f -c -y -m releasedbg -a x64 -p windows --game=skyrim -o build-skyrim
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           xmake build -y
           exit $LASTEXITCODE
 
       - name: Print the Skyrim plugin's hashes
+        if: ${{ !cancelled() && steps.skyrim.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -133,6 +140,7 @@ jobs:
           sha256sum "$PLUGIN.dll" "$PLUGIN.pdb" | tee "$PLUGIN.sha256" | sed 's/^/SKYRIM-HASH /'
 
       - name: Unit tests for Skyrim
+        if: ${{ !cancelled() && steps.skyrim.outcome == 'success' }}
         shell: pwsh
         run: |
           & build-skyrim/windows/x64/releasedbg/UnitTests.exe | Tee-Object -FilePath tests-skyrim.log

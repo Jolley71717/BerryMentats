@@ -209,7 +209,7 @@ jobs:
       github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       github.ref == 'refs/heads/vet-runner'
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90  # both games, no cache
     permissions: {}
     outputs:
       report: ${{ steps.report.outputs.report }}
@@ -265,6 +265,32 @@ jobs:
           & build/windows/x64/releasedbg/UnitTests.exe | Tee-Object -FilePath tests.log
           exit $LASTEXITCODE
 
+      # The Skyrim plugin too: a change to the shared part must build and pass its tests for both games (AGENTS.md).
+      # GITHUB_ACTIONS is hidden so CommonLibSSE-NG builds from source instead of downloading its prebuilt .lib.
+      - name: Configure and build for Skyrim
+        id: skyrim
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        working-directory: pr
+        env:
+          XMAKE_PKG_INSTALLDIR: ${{ runner.temp }}/xmake-packages
+        run: |
+          Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
+          xmake f -c -y -m releasedbg -a x64 -p windows --game=skyrim -o build-skyrim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          xmake build -y
+          exit $LASTEXITCODE
+
+      - name: Unit tests for Skyrim
+        id: skytests
+        if: ${{ !cancelled() && steps.skyrim.outcome == 'success' }}
+        shell: pwsh
+        working-directory: pr
+        timeout-minutes: 15
+        run: |
+          & build-skyrim/windows/x64/releasedbg/UnitTests.exe | Tee-Object -FilePath tests-skyrim.log
+          exit $LASTEXITCODE
+
       - name: Report
         id: report
         if: always()
@@ -273,15 +299,19 @@ jobs:
           CONFIGURE: ${{ steps.configure.outcome }}
           BUILD: ${{ steps.build.outcome }}
           TESTS: ${{ steps.tests.outcome }}
+          SKYRIM: ${{ steps.skyrim.outcome }}
+          SKYTESTS: ${{ steps.skytests.outcome }}
         run: |
           {
-            echo "Configure: $CONFIGURE. Build: $BUILD. Unit tests: $TESTS."
-            if [ -f pr/tests.log ]; then
-              echo "From tests.log:"
-              tr -d '\r' < pr/tests.log | grep -E '^[0-9]+ tests, |^FAILED|^ +FAILED|^FIXED\?|^known ' | head -n 200 || true
-            else
-              echo "No tests.log."
-            fi
+            echo "Configure: $CONFIGURE. Build: $BUILD. Unit tests: $TESTS. Skyrim build: $SKYRIM. Skyrim unit tests: $SKYTESTS."
+            for log in tests.log tests-skyrim.log; do
+              if [ -f "pr/$log" ]; then
+                echo "From $log:"
+                tr -d '\r' < "pr/$log" | grep -E '^[0-9]+ tests, |^FAILED|^ +FAILED|^FIXED\?|^known ' | head -n 200 || true
+              else
+                echo "No $log."
+              fi
+            done
           } > "$RUNNER_TEMP/build.md"
           sed 's/^/    /' "$RUNNER_TEMP/build.md" >> "$GITHUB_STEP_SUMMARY"
           packed=$(gzip -9c "$RUNNER_TEMP/build.md" | base64 -w0)
@@ -295,7 +325,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: vet-pr${{ needs.inspect.outputs.pr }}-${{ needs.inspect.outputs.short }}-tests
-          path: pr/tests.log
+          path: |
+            pr/tests.log
+            pr/tests-skyrim.log
           retention-days: 3
           if-no-files-found: warn
 

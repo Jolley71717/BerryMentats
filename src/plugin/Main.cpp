@@ -343,10 +343,11 @@ namespace Plugin
 		const std::array players{ PLAYER };
 		Trace::SetPlayers(players);
 
-		if (const auto why = Frame::Install(); !why.empty()) {
-			Game::Warn(std::format("EngineTrace: no frame call ({}): the ini's probes aren't put in and the 10-second lines don't come; the console command still works", why));
+		const auto frameWhy = Frame::Install();
+		if (!frameWhy.empty()) {
+			Game::Warn(std::format("EngineTrace: no frame call ({}): the ini's probes aren't put in and the 10-second lines don't come; the console command still works on the main thread", frameWhy));
 		}
-		Game::Info(std::format("EngineTrace: {}", Console::Install(static_cast<std::uint32_t>(mainThread))));
+		Game::Info(std::format("EngineTrace: {}", Console::Install(static_cast<std::uint32_t>(mainThread), frameWhy.empty())));
 		if (const auto why = Faults::Install(); !why.empty()) {
 			Game::Warn(std::format("EngineTrace: no line in the log when the game faults ({})", why));
 		}
