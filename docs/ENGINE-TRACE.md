@@ -192,7 +192,9 @@ flight from before it can't land in the cleared ring.
 Type it in the game's console (the `~` key): `enginetrace <verb> ...`, or `bm <verb> ...` for short (left off, and the
 log says so, when another command already answers to `bm`). The reply is printed in the console, one line
 per `; `-separated part, and written to the log as `enginetrace: <reply>`. It runs on the main thread, from the
-console's own queue (src/plugin/Console.cpp says how the game runs a console line).
+console's own queue (src/plugin/Console.cpp says how the game runs a console line). A line run on another thread (a
+test tool's console line, which Skyrim can run on a job thread once in the world) waits for the next frame and runs
+then, on the main thread.
 
 | | |
 |---|---|
@@ -354,10 +356,19 @@ stamp is laid out as the log's other lines, so a view of the log's last seconds 
 
 - The log and the CSV are in `Documents\My Games\Skyrim Special Edition\SKSE`, the ini beside the DLL in
   `Data\SKSE\Plugins`. The ini's probes go in at the first frame after SKSE's `kDataLoaded`.
-- The table is short, all entry probes, each read in 1.7.104's own code (`src/skyrim/game/ProbeTable.h` has the
-  evidence): `Main_Update` +658870 (counted, not ordered), `Actor_DoReset3D` +739A40, `AIProcess_Update3DModel` +6F6720,
+- The table has 34 probes, each read in 1.7.104's own code (`src/skyrim/game/ProbeTable.h` has the evidence): `Main_Update` +658870 (counted, not ordered), `Actor_DoReset3D` +739A40, `AIProcess_Update3DModel` +6F6720,
   and an NPC's head, step by step: `NPC_LoadHead` +3C3B70, `NPC_LoadHeadFile` +3C2EC0, `Head_Build` +3E7D10,
   `Head_PrepareParts` +433050 and `Head_PreparePart` +433120 (the face paint step, once for each head part).
+- And how a player swims, jumps and lands, mounts, and sits: `Actor_Update` +67A7E0, `Actor_UpdateMovement`
+  +67BAC0, `Actor_MoveStep` +67C380 and `Water_HeldByWater` +2F5930 (counted, not ordered); the calls of SetSwimming
+  +6AE890 (`Swim_In` +67B337, `Swim_Out` +67B5DB, `Swim_WaterWalk` +67B713, and two of the player's, +744699 and
+  +75DE28); the jump (`JumpHandler_Button` +7B3150, `Actor_Jump` +675110, its controller jump `Jump_ByActor` +6752BA,
+  `JumpAnim_Event` +7CF1E0 and its `Jump_ByAnimEvent` +7CF269, `CharState_Jumping` +10C8030); the landing
+  (`Controller_Land` +10C7D71, `Actor_FallDamage` +6BD530); `Actor_CanMount` +6D3720, `Actor_Mount` +6ABE40,
+  `Actor_Dismount` +6AC260; and furniture (`Furniture_Activate` +26F340, `Player_UseFurniture` +749750, `Actor_GetUp`
+  +691370, `Player_GetUp` +749990, and the sit state's setters `Actor_SetSitState` +6C2CC0, NPCs', and
+  `Player_SetSitState` +75E4A0). The actor probes take the actor in rcx (`only` filters them); the controller's are
+  tagged with the controller.
 - The head probes are tagged with the NPC's form ID (its actor base: the player's is 7), not the actor's, so
   `enginetrace only` leaves them alone. A head loaded by `NPC_LoadHeadFile` is a ready-made one from a file and never
   reaches the paint step; one built by `Head_Build` does when its `extra` is 1.

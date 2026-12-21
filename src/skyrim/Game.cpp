@@ -30,6 +30,32 @@ namespace Trace
 			REL::ID{ 25366 },  // +3E7D10 Head_Build
 			REL::ID{ 26837 },  // +433050 Head_PrepareParts
 			REL::ID{ 26838 },  // +433120 BSFaceGenManager::PrepareHeadPartForShaders
+			REL::ID{ 37348 },  // +67A7E0 Actor::Update
+			REL::ID{ 37350 },  // +67BAC0 Actor_UpdateMovement
+			REL::ID{ 37356 },  // +67C380 Actor_MoveStep
+			REL::ID{ 19842 },  // +2F5930 Water_HeldByWater
+			REL::ID{ 37348 },  // +67A7E0 Actor::Update, its call of SetSwimming at +0xB57 (into the swim)
+			REL::ID{ 37348 },  // +67A7E0 Actor::Update, its call of SetSwimming at +0xDFB (out of it)
+			REL::ID{ 37348 },  // +67A7E0 Actor::Update, its call of SetSwimming at +0xF33 (walking on water)
+			REL::ID{ 40445 },  // +744600, its call of SetSwimming +6AE890 at +0x99
+			REL::ID{ 40725 },  // +75DDC0, its call of SetSwimming +6AE890 at +0x68
+			REL::ID{ 42423 },  // +7B3150 JumpHandler::ProcessButton
+			REL::ID{ 37257 },  // +675110 Actor_Jump
+			REL::ID{ 37257 },  // +675110 Actor_Jump, its call of the controller's jump +10645E0 at +0x1AA
+			REL::ID{ 42892 },  // +7CF1E0 JumpAnimEventHandler::Handle
+			REL::ID{ 42892 },  // +7CF1E0 JumpAnimEventHandler::Handle, its call of +10645E0 at +0x89
+			REL::ID{ 80102 },  // +10C8030 bhkCharacterStateJumping's update
+			REL::ID{ 80098 },  // +10C7CC0 bhkCharacterStateInAir's update, its call of +1065F00 at +0xB1 (landed)
+			REL::ID{ 38273 },  // +6BD530 Actor_FallDamage
+			REL::ID{ 38706 },  // +6D3720 Actor_CanMount
+			REL::ID{ 37905 },  // +6ABE40 Actor_Mount
+			REL::ID{ 37906 },  // +6AC260 Actor_Dismount
+			REL::ID{ 17420 },  // +26F340 TESFurniture::Activate
+			REL::ID{ 40486 },  // +749750 PlayerCharacter_UseFurniture
+			REL::ID{ 37569 },  // +691370 Actor_GetUp
+			REL::ID{ 40487 },  // +749990 PlayerCharacter_GetUp
+			REL::ID{ 38395 },  // +6C2CC0 ActorState::SetSitSleepState
+			REL::ID{ 40735 },  // +75E4A0 PlayerCharacter's SetSitSleepState
 		};
 
 		consteval bool AddressesMatch()
