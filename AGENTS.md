@@ -68,9 +68,9 @@ and ask. They are F4Multiplayer's rules, adapted: the two projects share a maint
   or a workaround, and cite `+RVA` and the Address Library ID in comments and PRs. F4Multiplayer's
   tools/engine-audit/README.md says how to get the decompiled text; it never goes in this repository, a commit, a PR or
   anywhere public.
-- A probe is never an address typed in: it goes in `src/trace/Probes.h` with its evidence, and `src/trace/Trace.cpp`
-  spells its ID out again with its +RVA (a unit test holds the two together).
-- A change that maps a game structure CommonLibF4 lacks also adds it to F4Multiplayer's
+- A probe is never an address typed in: it goes in the game's table, `src/<game>/game/ProbeTable.h`, with its evidence, and
+  `src/<game>/Game.cpp` spells its ID out again with its +RVA (a unit test holds the two together).
+- A change that maps a Fallout 4 structure CommonLibF4 lacks also adds it to F4Multiplayer's
   `tools/engine-audit/types/F4MPTypes.h` (rules in its header), in a pull request there, so the typed decompile grows
   where either project works.
 
@@ -85,7 +85,9 @@ and ask. They are F4Multiplayer's rules, adapted: the two projects share a maint
 
 ### Product constraints
 
-- Fallout 4 only (no Fallout 76), the current next-gen version (1.11.240). No Vortex-specific features. The project is
+- Two games, one repository, one plugin name: Fallout 4 (no Fallout 76), the current next-gen version (1.11.240), and
+  Skyrim Special Edition (no VR), 1.7.104. What both share names neither: a game's own goes in `src/<game>`. A change to
+  the shared part builds, and passes its tests, for both. No Vortex-specific features. The project is
   GPL with the modding exception (EXCEPTIONS).
 
 ### New bugs and requests go on the tracker

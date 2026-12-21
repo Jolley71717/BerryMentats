@@ -5,8 +5,9 @@
 
 #include "Test.h"
 #include "GameExe.h"
+#include "Samples.h"
 
-#include "trace/CommonLibNames.h"
+#include "game/CommonLibNames.h"
 #include "trace/Decode.h"
 #include "trace/Names.h"
 #include "trace/Picks.h"
@@ -340,7 +341,7 @@ TEST("Decode: a trampoline is followed to whose code it is (E9, EB, FF 25, mov r
 namespace
 {
 	int  records = 0;
-	void CountRecord(std::uint32_t, std::uint64_t, std::uint64_t, std::uint64_t) { ++records; }
+	void CountRecord(std::uint32_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t) { ++records; }
 
 	std::atomic<std::uint8_t> recording{ 1 };
 
@@ -487,7 +488,7 @@ TEST("Decode: a function picked by ID, planned from its bytes and run: its moved
 
 // --- names and lists ---
 
-TEST("Names: CommonLibF4's table is sorted by ID, every name usable, and agrees with the built-in table where both name a function")
+TEST("Names: the shipped table is sorted by ID, every name usable, and agrees with the built-in table where both name a function")
 {
 	const auto& table = Trace::Names::COMMONLIB;
 	CHECK(table.size() > 500);
@@ -496,8 +497,8 @@ TEST("Names: CommonLibF4's table is sorted by ID, every name usable, and agrees 
 		CHECK(e.id != 0);
 		CHECK(Trace::Names::Usable(e.name));
 	}
-	CHECK(Trace::Names::NameIn(table, 2229913) == "Actor::Reset3D");  // the built-in Actor_Reset3D's ID
-	CHECK(Trace::Names::IdsIn(table, "Actor::Reset3D") == std::vector<std::uint32_t>{ 2229913 });
+	CHECK(Trace::Names::NameIn(table, Samples::NAMED_ID) == Samples::NAMED);
+	CHECK(Trace::Names::IdsIn(table, Samples::NAMED) == std::vector<std::uint32_t>{ Samples::NAMED_ID });
 	CHECK(Trace::Names::NameIn(table, 1).empty());
 	CHECK(Trace::Names::IdsIn(table, "No::Such").empty());
 }
@@ -531,7 +532,7 @@ TEST("Names: IDs as typed, and the local names file in either form (ID<TAB>name,
 	CHECK(swapped[0].first == 5 && swapped[0].second == "Foo::Bar");
 }
 
-TEST("Picks: a word names a built-in probe, an ID, a CommonLibF4 name, or a local one, and says why not")
+TEST("Picks: a word names a built-in probe, an ID, a CommonLib name, or a local one, and says why not")
 {
 	using Trace::Picks::Resolve;
 	const Trace::Picks::LocalNames none;
@@ -539,18 +540,18 @@ TEST("Picks: a word names a built-in probe, an ID, a CommonLibF4 name, or a loca
 	local.Load("2200919\tTESObjectREFR::RemoveItem\n7\tTwice\n8\tTwice\n");
 	const std::array<Trace::Names::Entry, 3> shipped{ { { 5, "A::B" }, { 6, "A::C" }, { 9, "A::C" } } };
 
-	CHECK(Resolve("Actor_Reset3D", shipped, none, "x.tsv").builtin == Trace::Probes::Find("Actor_Reset3D"));
+	CHECK(Resolve(Samples::ACTOR, shipped, none, "x.tsv").builtin == Trace::Probes::Find(Samples::ACTOR));
 	const auto byId = Resolve("2200919", shipped, local, "x.tsv");
 	CHECK(byId.id == 2200919u && byId.name == "TESObjectREFR::RemoveItem" && byId.source == "x.tsv");
 	const auto bare = Resolve("ID_42", shipped, none, "x.tsv");
 	CHECK(bare.id == 42u && bare.name == "ID_42" && bare.source.empty());
 	const auto named = Resolve("A::B", shipped, none, "x.tsv");
-	CHECK(named.id == 5u && named.name == "A::B" && named.source == "CommonLibF4");
+	CHECK(named.id == 5u && named.name == "A::B" && named.source == Trace::Game::COMMONLIB);
 	CHECK(Resolve("5", shipped, local, "x.tsv").name == "A::B");  // the shipped name first
 	CHECK(Resolve("A::C", shipped, none, "x.tsv").error.contains("IDs 6 9"));
 	CHECK(Resolve("Twice", shipped, local, "x.tsv").error.contains("more than one"));
 	CHECK(Resolve("TESObjectREFR::RemoveItem", shipped, local, "x.tsv").id == 2200919u);
-	CHECK(Resolve("Nope", shipped, none, "x.tsv").error.contains("no probe, ID or CommonLibF4 name Nope"));
+	CHECK(Resolve("Nope", shipped, none, "x.tsv").error.contains(std::format("no probe, ID or {} name Nope", Trace::Game::COMMONLIB)));
 	CHECK(Resolve("Nope", shipped, local, "x.tsv").error.contains("x.tsv"));
 
 	Trace::Picks::Table table;
@@ -569,7 +570,7 @@ TEST("Picks: a probe list splits at commas and spaces, as the ini writes it")
 	const std::vector<std::string_view> words{ "2200919", "Actor::Reset3D", "Actor_Reset3D" };
 	CHECK(Trace::ProbeWords(" 2200919, Actor::Reset3D ,Actor_Reset3D") == words);
 	CHECK(Trace::ProbeWords(" , ").empty());
-	const auto list = Trace::ParseProbes("Actor_Reset3D, JobList_Wait Actor_Reset3D");
+	const auto list = Trace::ParseProbes(std::format("{0}, {1} {0}", Samples::ACTOR, Samples::COUNTED));
 	REQUIRE(list);
 	CHECK(list->size() == 2);
 	std::string bad;
@@ -618,8 +619,8 @@ TEST("Decode: on the game's own exe (BM_GAME_EXE), every hand-checked entry prob
 		}
 		CHECK(plan.ripDisps == (p.ripDisp != 0 ? 1u << p.ripDisp : 0u));
 	}
-	const auto picked = D::PlanEntry(image, 0x500BA0, read);  // ID 2200919, in no table
-	CHECK(picked.Ok() && picked.size == 5);
+	const auto picked = D::PlanEntry(image, Samples::PICKED_RVA, read);  // Samples::PICKED_ID, in no table
+	CHECK(picked.Ok() && picked.size == Samples::PICKED_MOVED);
 
 	if (!GameExe::Env("BM_SWEEP")) {
 		return;

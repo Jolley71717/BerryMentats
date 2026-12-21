@@ -3,12 +3,15 @@
 *Boost your Intelligence and see what's really alive inside your game.*
 
 One dose and the walls go thin: the engine's own functions light up as they run, with how often, in what order and
-on which threads. An F4SE plugin for Fallout 4 that probes the game's code and records its calls. It began as the
+on which threads. An F4SE plugin for Fallout 4, and now an SKSE plugin for
+Skyrim Special Edition too, that probes the game's code and records its calls. It began as the
 engine trace of the F4Multiplayer mod (`src/trace` there) and is now a plugin of its own, for anyone who wants to see
 what the engine actually runs rather than infer it from a decompile.
 
 It is a developer's tool. Download it from the releases here or from Nexus Mods, or build it from source
 (CONTRIBUTING.md). Version 0.1.0 was tested in Fallout 4 1.11.240 as a plugin of its own, next to other plugins' hooks.
+The Skyrim build is new and built from source only. It has passed its checks in Skyrim 1.7.104
+(docs/SKYRIM-TO-TRY.md lists them), but has not been released yet.
 
 A fan-made tool, not affiliated with or endorsed by Bethesda.
 
@@ -19,6 +22,21 @@ A fan-made tool, not affiliated with or endorsed by Bethesda.
 - Every place a probe patches is checked first: a built-in probe's against 1.11.240's own bytes, a function picked by
   ID by decoding its code. A place another plugin has hooked with a jump is stacked on (their hook still runs);
   anything else is refused with a line in the log, never patched.
+
+- For Skyrim: Skyrim Special Edition 1.7.104 (the plugin does nothing on any other version), SKSE64 2.3.1 and the
+  Address Library for SKSE Plugins.
+
+## In Skyrim
+
+The plugin has the same name in both games, though mentats are a Fallout thing. The console command, the ini, the log
+and the CSV work as below, with these differences:
+
+- The DLL goes in `Data\SKSE\Plugins`, the ini and the names file beside it. The log and the CSV are in
+  `Documents\My Games\Skyrim Special Edition\SKSE`.
+- It has a table of its own, 34 probes: `Main_Update`, `Actor_DoReset3D`, `AIProcess_Update3DModel`, the steps that
+  make an NPC's head down to the face paint step (`NPC_LoadHead` to `Head_PreparePart`), and how a player swims, jumps
+  and lands, mounts and sits (docs/ENGINE-TRACE.md lists them). Any other function goes by its Address Library ID, or by one of the 1007 names CommonLibSSE-NG gives.
+- The table has no wrap probe and no marks, so `between` has no spans to judge there yet.
 
 ## Using it
 
@@ -88,8 +106,10 @@ Licensed under the GPL v3 with the modding exception in EXCEPTIONS.
 Built with others' code:
 
 - [CommonLibF4](https://github.com/libxse/commonlibf4) (`lib/commonlibf4`), GPL-3.0-or-later with the Modding
-  Exception and the GPL-3.0 Linking Exception. The shipped table of function names (`src/trace/CommonLibNames.h`) is
+  Exception and the GPL-3.0 Linking Exception. The shipped table of function names (`src/fallout4/game/CommonLibNames.h`) is
   generated from its headers by `tools/names.lua` and carries the same license.
+- [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) (`lib/commonlibsse-ng`), in the Skyrim build:
+  GPL-3.0-or-later with the same two exceptions. `src/skyrim/game/CommonLibNames.h` is generated from its sources likewise.
 - [Zydis](https://github.com/zyantific/zydis) and [Zycore](https://github.com/zyantific/zycore-c) (`lib/zydis`), MIT:
   the x64 decoder that checks a function's first instructions before a probe moves them. A binary release carries
   their license texts (`lib/zydis/LICENSE`, `lib/zydis/dependencies/zycore/LICENSE`).

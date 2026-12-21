@@ -1,17 +1,25 @@
--- The plugin's name table (src/trace/CommonLibNames.h): every game function CommonLibF4 names with an Address Library ID,
--- as `Class::Function` and its ID, so `enginetrace on` and the ini's sProbes can name a function as CommonLibF4 does.
+-- The plugins' name tables (src/<game>/game/CommonLibNames.h): every game function the game's CommonLib names with an
+-- Address Library ID, as `Class::Function` and its ID, so `enginetrace on` and the ini's sProbes can name a function as
+-- CommonLib does.
 --
---   xmake l tools/names.lua            write src/trace/CommonLibNames.h from lib/commonlibf4
---   xmake l tools/names.lua --check    fail if the file checked in differs from what lib/commonlibf4 gives
+--   xmake l tools/names.lua            write both games' tables from lib/commonlibf4 and lib/commonlibsse-ng
+--   xmake l tools/names.lua --check    fail if a file checked in differs from what its library gives
 --
--- Run it from the repository's root after the CommonLibF4 submodule moves. Only CommonLibF4's own names go in: a function
--- is one whose ID CommonLibF4 calls through (a `REL::Relocation<func_t>`), named by the path of its ID in
--- include/RE/IDs.h (RE::ID::Actor::GetLevel gives Actor::GetLevel), or, for an ID written in place (REL::ID(n)), by the
--- function its `decltype(&...)` names. CommonLibF4 is GPL-3.0-or-later with the modding exception, as this project is;
--- the generated file says so.
+-- Run it from the repository's root after either submodule moves. Only CommonLib's own names go in: a function is one
+-- whose ID CommonLib calls through (a `REL::Relocation<func_t>`).
+-- - CommonLibF4: named by the path of its ID in include/RE/IDs.h (RE::ID::Actor::GetLevel gives Actor::GetLevel), or, for
+--   an ID written in place (REL::ID(n)), by the function its `decltype(&...)` names.
+-- - CommonLibSSE-NG: named by the function its `decltype(&...)` names. Its IDs come in pairs, RELOCATION_ID(1.5's, 1.6's
+--   and later's): the second is taken. Where that one changed on the way (AE_CHECK(version, older, newer)) the newer is:
+--   1.7.104, the game the plugin is for, is past every version the library names there.
+-- Both are GPL-3.0 with the modding exception, as this project is; the generated files say so.
 
-local OUT = "src/trace/CommonLibNames.h"
-local LIB = "lib/commonlibf4"
+local GAMES = {
+    { out = "src/fallout4/game/CommonLibNames.h", lib = "lib/commonlibf4", name = "CommonLibF4",
+      url = "https://github.com/libxse/commonlibf4", license = "GPL-3.0-or-later" },
+    { out = "src/skyrim/game/CommonLibNames.h", lib = "lib/commonlibsse-ng", name = "CommonLibSSE-NG",
+      url = "https://github.com/alandtse/CommonLibSSE-NG", license = "GPL-3.0-or-later" },
+}
 
 local function fail(a_why)
     io.stderr:write("names.lua: " .. a_why .. "\n")
@@ -19,10 +27,10 @@ local function fail(a_why)
 end
 
 -- include/RE/IDs.h: `namespace A { namespace B { inline constexpr REL::ID Name{ n }; } }` under RE::ID, one per line.
-local function read_ids()
-    local text = io.readfile(path.join(LIB, "include/RE/IDs.h"))
+local function read_ids(lib)
+    local text = io.readfile(path.join(lib, "include/RE/IDs.h"))
     if not text then
-        fail("no " .. LIB .. "/include/RE/IDs.h: git submodule update --init lib/commonlibf4")
+        fail("no " .. lib .. "/include/RE/IDs.h: git submodule update --init lib/commonlibf4")
     end
     local ids = {}
     local stack = {}     -- the namespaces open, by brace
@@ -51,11 +59,11 @@ local function read_ids()
     return ids
 end
 
-local function source_files()
+local function source_files(lib)
     local files = {}
     for _, dir in ipairs({ "include", "src" }) do
         for _, ext in ipairs({ "h", "cpp" }) do
-            for _, file in ipairs(os.files(path.join(LIB, dir, "**." .. ext))) do
+            for _, file in ipairs(os.files(path.join(lib, dir, "**." .. ext))) do
                 table.insert(files, file)
             end
         end
@@ -75,13 +83,17 @@ local function bytewise(a, b)
     return #a < #b
 end
 
-local function entries()
-    local ids = read_ids()
+local function entries(a_game)
+    local skyrim = a_game.name == "CommonLibSSE-NG"
+    local ids = skyrim and {} or read_ids(a_game.lib)
     local seen = {}
     local out = {}
     local function add(a_id, a_name)
         if a_id == 0 then
             return  -- IDs.h keeps a name whose ID is not known yet as 0
+        end
+        if a_id > 0xFFFFFFFF then
+            return  -- CommonLibSSE-NG has a few places by their address where an ID goes (5370397616 is 0x14019C3B0)
         end
         local key = a_id .. "\t" .. a_name
         if not seen[key] then
@@ -89,7 +101,7 @@ local function entries()
             table.insert(out, { id = a_id, name = a_name })
         end
     end
-    for _, file in ipairs(source_files()) do
+    for _, file in ipairs(source_files(a_game.lib)) do
         local text = io.readfile(file)
         local at = 1
         while true do
@@ -104,6 +116,15 @@ local function entries()
                 local inside = text:sub(open + 1, close - 1)
                 local path_ = inside:match("^%s*RE::ID::([%w_:]+)%s*$") or inside:match("^%s*ID::([%w_:]+)%s*$")
                 local id = inside:match("^%s*REL::ID%s*%(%s*(%d+)%s*%)%s*$") or inside:match("^%s*REL::ID%s*{%s*(%d+)%s*}%s*$")
+                if skyrim then
+                    local pair = inside:match("^%s*RELOCATION_ID(%b())%s*$") or inside:match("^%s*REL::RelocationID(%b())%s*$")
+                    if pair then
+                        id = pair:match("^%(%s*%d+%s*,%s*(%d+)%s*%)$") or pair:match("^%(%s*%d+%s*,%s*AE_CHECK%(%s*[%w_:]+%s*,%s*%d+%s*,%s*(%d+)%s*%)%s*%)$")
+                        if not id then
+                            fail("an ID pair this tool can't read in " .. file .. ": " .. inside)
+                        end
+                    end
+                end
                 if path_ then
                     if ids[path_] then
                         add(ids[path_], path_)
@@ -112,8 +133,8 @@ local function entries()
                     -- the function named by the decltype just before: `using func_t = decltype(&Class::Function);`
                     local before = text:sub(math.max(1, s - 300), s)
                     local name = nil
-                    for n in before:gmatch("decltype%(%s*&%s*([%w_:]+)%s*%)") do
-                        name = n
+                    for using in before:gmatch("using%s+func_t%s*=%s*([^;]+)") do  -- the last one: another type names nothing
+                        name = using:match("^decltype%(%s*&%s*([%w_:]+)")
                     end
                     if name then
                         add(tonumber(id), name)
@@ -131,17 +152,20 @@ local function entries()
     return out
 end
 
-local function render()
-    local commit = os.iorun("git -C " .. LIB .. " rev-parse HEAD"):trim()
-    local list = entries()
+local function render(a_game)
+    local commit = os.iorun("git -C " .. a_game.lib .. " rev-parse HEAD"):trim()
+    local list = entries(a_game)
+    local naming = a_game.name == "CommonLibSSE-NG"
+        and { "// Each game function CommonLibSSE-NG calls by an Address Library ID (1.6 and later's), named as CommonLibSSE-NG names it,", "// sorted by ID." }
+        or { "// Each game function CommonLibF4 calls by an Address Library ID, named as CommonLibF4 names it (the path of its ID in", "// include/RE/IDs.h, or the function a REL::ID written in place belongs to), sorted by ID." }
     local lines = {
         "#pragma once",
         "",
-        "// Generated by tools/names.lua from CommonLibF4 (lib/commonlibf4 at " .. commit .. "): don't edit, run it again.",
-        "// Each game function CommonLibF4 calls by an Address Library ID, named as CommonLibF4 names it (the path of its ID in",
-        "// include/RE/IDs.h, or the function a REL::ID written in place belongs to), sorted by ID.",
+        "// Generated by tools/names.lua from " .. a_game.name .. " (" .. a_game.lib .. " at " .. commit .. "): don't edit, run it again.",
+        naming[1],
+        naming[2],
         "//",
-        "// CommonLibF4 (https://github.com/libxse/commonlibf4) is licensed GPL-3.0-or-later WITH the Modding Exception and the",
+        "// " .. a_game.name .. " (" .. a_game.url .. ") is licensed " .. a_game.license .. " WITH the Modding Exception and the",
         "// GPL-3.0 Linking Exception (with Corresponding Source), as this project is (LICENSE, EXCEPTIONS); these names and IDs",
         "// are taken from it under that license.",
         "",
@@ -165,15 +189,17 @@ end
 function main(...)
     local args = { ... }
     local check = args[1] == "--check"
-    local text, count = render()
-    if check then
-        local have = io.readfile(OUT)
-        if not have or have:gsub("\r\n", "\n") ~= text then
-            fail(OUT .. " is not what lib/commonlibf4 gives: run xmake l tools/names.lua and commit it")
+    for _, game in ipairs(GAMES) do
+        local text, count = render(game)
+        if check then
+            local have = io.readfile(game.out)
+            if not have or have:gsub("\r\n", "\n") ~= text then
+                fail(game.out .. " is not what " .. game.lib .. " gives: run xmake l tools/names.lua and commit it")
+            end
+            print(game.out .. ": up to date (" .. count .. " names)")
+        else
+            io.writefile(game.out, text)
+            print(game.out .. ": " .. count .. " names")
         end
-        print(OUT .. ": up to date (" .. count .. " names)")
-        return
     end
-    io.writefile(OUT, text)
-    print(OUT .. ": " .. count .. " names")
 end

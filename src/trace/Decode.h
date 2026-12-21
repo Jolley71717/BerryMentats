@@ -22,8 +22,8 @@
 // address of a byte inside them.
 //
 // A function another plugin has hooked already starts with that hook's jump: a 5-byte `E9 rel32` or a 6-byte `FF 25 disp32`
-// (`jmp qword [rip+disp32]`), the forms detour libraries, F4SE's BranchTrampoline (Write5Branch, Write6Branch) and
-// CommonLibF4's write_branch leave. Such a start is stacked on, not refused: the probe's stub records and then jumps where
+// (`jmp qword [rip+disp32]`), the forms detour libraries, the script extenders' BranchTrampoline (Write5Branch, Write6Branch) and
+// CommonLib's write_branch leave. Such a start is stacked on, not refused: the probe's stub records and then jumps where
 // their jump went (read from their jump, never copied as bytes), so their hook still runs, and the game's code through it.
 namespace Trace::Decode
 {

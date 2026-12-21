@@ -4,3 +4,6 @@
 [submodule "lib/zydis"]
 	path = lib/zydis
 	url = https://github.com/zyantific/zydis.git
+[submodule "lib/commonlibsse-ng"]
+	path = lib/commonlibsse-ng
+	url = https://github.com/alandtse/CommonLibSSE-NG.git

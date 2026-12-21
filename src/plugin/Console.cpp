@@ -1,34 +1,24 @@
 #include "plugin/Console.h"
 
+#include "game/Console.h"
+#include "plugin/Game.h"
 #include "plugin/Text.h"
 #include "trace/Trace.h"
 
 #include <Windows.h>
 
-#include <array>
 #include <atomic>
-#include <cstring>
 #include <format>
+#include <mutex>
+#include <string>
 #include <string_view>
+#include <vector>
 
-// wingdi.h defines ERROR, which collides with REX::ERROR.
+// wingdi.h defines ERROR, which collides with the CommonLibs' names.
 #undef ERROR
 
-// How the game runs a console line (1.11.240, read in its own code):
-// - The console's commands are a table of 523 SCRIPT_FUNCTIONs of 0x50 bytes at +2EFA130 (ID 901511, CommonLibF4's
-//   ConsoleFunctions).
-// - Console_ExecuteCommand +1036250 (ID 2248537) only queues the line. Each frame Main::OnIdle +C339D0 (ID 2228917) calls
-//   Console_RunQueuedCommands +1036880 (ID 2248538) on the main thread, which runs each queued line with
-//   Script::CompileAndRun +5B2690 (ID 2204287) on a Script of the queue's own whose text (Script+0x38) is the line.
-// - A command's compile function, the shared SCRIPT_FUNCTION::CompileFunction +5B6480 (ID 2204343), reads as many words
-//   after the name as the command has parameters, and with none reads none: the rest of the line is never looked at and
-//   never an error. So a command with no parameters gets the whole line, as typed, in a_script->text when it runs.
-// - GameComment (+5F0170) and BetaComment (+5F0160) do nothing: each is `mov al,1; ret` (B0 01 C3), a developer's note
-//   the release game dropped. Ours takes one's entry, checked first to still be the game's own.
-// - The word that starts a line is looked up by +5BBE00 (ID 2204359): the script keywords (+2EE9BF0: Begin, End and the
-//   like), then ScriptFunctions (+2EEA120), then the console's table, each entry by its name (+0x0) or its short name
-//   (+0x8), case-insensitively; the first match wins. So `bm`, the short name, works only while no command before ours
-//   has that name or short name: Install checks both tables and leaves the short name off when one does.
+// The same for every game. How the game runs a console line, and what is the game's own here, is in
+// src/<game>/game/Console.h.
 namespace Plugin::Console
 {
 	namespace
@@ -38,87 +28,87 @@ namespace Plugin::Console
 		constexpr auto        HELP = "Counts and orders the engine's calls: enginetrace (or bm) [status] | on [probe,...|all] | off | dump | clear | list | only | ring | order | between";
 		constexpr std::size_t WIDTH = 200;  // a console line's characters, at most
 
-		constexpr std::uintptr_t TABLE_RVA = 0x2EFA130;  // ID 901511
-
-		struct Spare
-		{
-			std::string_view name;
-			std::uintptr_t   execute;  // its execute function's RVA: `mov al,1; ret`
-		};
-		constexpr std::array SPARES{ Spare{ "GameComment", 0x5F0170 }, Spare{ "BetaComment", 0x5F0160 } };
-
 		std::atomic<std::uint32_t> mainThread{ 0 };
+		bool                       frameCall{ false };  // set once at load: RunQueued runs each frame, so a line can wait for it
+		std::mutex                 queueLock;
+		std::vector<std::string>   queued;  // lines run on another thread, put off to the next frame on the main thread
 
-		// Whether a command of the game's, or one another plugin put in, already answers to a_word.
-		bool Taken(std::string_view a_word)
+		// The command of a_commands that answers to a_word by its name or its short name, or null.
+		Game::Command* Find(std::span<Game::Command> a_commands, std::string_view a_word)
 		{
 			const auto same = [&](const char* a_name) { return a_name && Text::SameWord(a_name, a_word); };
-			for (const auto& command : RE::SCRIPT_FUNCTION::GetScriptFunctions()) {
+			for (auto& command : a_commands) {
 				if (same(command.functionName) || same(command.shortName)) {
-					return true;
+					return &command;
 				}
 			}
-			for (const auto& command : RE::SCRIPT_FUNCTION::GetConsoleFunctions()) {
-				if (same(command.functionName) || same(command.shortName)) {
-					return true;
-				}
-			}
-			return false;
+			return nullptr;
 		}
 
 		void Print(std::string_view a_reply)
 		{
-			REX::INFO("{}: {}", COMMAND, a_reply);
-			const auto console = RE::ConsoleLog::GetSingleton();
-			if (!console) {
-				return;
-			}
+			Plugin::Game::Info(std::format("{}: {}", COMMAND, a_reply));
 			for (const auto& line : Text::ConsoleLines(a_reply, WIDTH)) {
-				console->Log("{}", line);
+				Game::PrintLine(line);
 			}
 		}
 
-		bool Execute(const RE::SCRIPT_PARAMETER*, const char*, RE::TESObjectREFR*, RE::TESObjectREFR*, RE::Script* a_script, RE::ScriptLocals*, float&, std::uint32_t&)
+		void Run(std::string_view a_line)
 		{
-			// Run from the console's queue on the main thread (above); anything else (a script's own call) is refused,
-			// since Trace::Command patches the game's code.
+			// Trace::Command patches the game's code, so it runs only on the main thread. A line run on another thread (a
+			// test tool's console line, which Skyrim's job threads can run in the world) waits for the next frame's call
+			// (RunQueued) and prints its reply then. With no frame call nothing would run it, so it is refused at once.
 			if (GetCurrentThreadId() != mainThread.load()) {
-				Print("error: only from the console, on the game's main thread");
-				return true;
+				if (!frameCall) {
+					Print("error: only on the game's main thread (no frame call to run it later)");
+					return;
+				}
+				std::scoped_lock lock{ queueLock };
+				queued.emplace_back(Text::ArgsOf(a_line));
+				return;
 			}
-			const std::string_view line = a_script && a_script->text ? a_script->text : "";
-			Print(Trace::Command(Text::ArgsOf(line)));
-			return true;
+			Print(Trace::Command(Text::ArgsOf(a_line)));
 		}
 	}
 
-	std::string Install(std::uint32_t a_mainThread)
+	void RunQueued()
+	{
+		std::vector<std::string> lines;
+		{
+			std::scoped_lock lock{ queueLock };
+			lines.swap(queued);
+		}
+		for (const auto& line : lines) {
+			Print(Trace::Command(line));
+		}
+	}
+
+	std::string Install(std::uint32_t a_mainThread, bool a_frameCall)
 	{
 		mainThread = a_mainThread;
+		frameCall = a_frameCall;
 		const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-		if (RE::ID::SCRIPT_FUNCTION::ConsoleFunctions.offset() != TABLE_RVA) {
-			return std::format("the Address Library puts the console's commands at +{:X}, not 1.11.240's +{:X}: no command",
-				RE::ID::SCRIPT_FUNCTION::ConsoleFunctions.offset(), TABLE_RVA);
+		const auto commands = Game::ConsoleCommands();
+		if (const auto table = reinterpret_cast<std::uintptr_t>(commands.data()) - image; table != Game::TABLE_RVA) {
+			return std::format("the Address Library puts the console's commands at +{:X}, not {}'s +{:X}: no command", table, Trace::Game::VERSION, Game::TABLE_RVA);
 		}
-		const auto compile = REL::Relocation<RE::SCRIPT_FUNCTION::CompileFunction_t*>{ RE::ID::SCRIPT_FUNCTION::CompileFunction }.get();
-		for (const auto& spare : SPARES) {
-			const auto entry = RE::SCRIPT_FUNCTION::LocateConsoleCommand(spare.name);
+		for (const auto& spare : Game::SPARES) {
+			const auto entry = Find(commands, spare.name);
 			if (!entry) {
 				continue;
 			}
-			if (reinterpret_cast<std::uintptr_t>(entry->executeFunction) != image + spare.execute || entry->compileFunction != compile) {
+			if (reinterpret_cast<std::uintptr_t>(entry->executeFunction) != image + spare.execute || reinterpret_cast<std::uintptr_t>(entry->compileFunction) != Game::Compile()) {
 				continue;  // another plugin's command already, or not the game's: left alone
 			}
-			const bool shortFree = !Taken(SHORT);
+			const bool shortFree = !Find(Game::ScriptCommands(), SHORT) && !Find(commands, SHORT);
 			auto       ours = *entry;
 			ours.functionName = COMMAND;
 			ours.shortName = shortFree ? SHORT : "";
 			ours.helpString = HELP;
 			ours.referenceFunction = false;
-			ours.paramCount = 0;
-			ours.parameters = nullptr;
-			ours.executeFunction = &Execute;
-			if (!REL::WriteSafe(reinterpret_cast<std::uintptr_t>(entry), &ours, sizeof(ours))) {
+			Game::NoParameters(ours);
+			ours.executeFunction = &Game::Execute<Run>;
+			if (!Game::Write(*entry, ours)) {
 				return std::format("{} could not be written: no command", spare.name);
 			}
 			return std::format("the console command {}{} takes {}'s place (unused: +{:X} does nothing)", COMMAND,

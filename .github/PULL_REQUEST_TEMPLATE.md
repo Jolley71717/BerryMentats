@@ -16,7 +16,7 @@
 ## Engine work
 
 - [ ] No new or changed probe, hook, engine call or struct offset
-- [ ] A new or changed one cites the game function's `+RVA` and Address Library ID (1.11.240), and no decompiled code is pasted anywhere
+- [ ] A new or changed one cites the game function's `+RVA` and Address Library ID (and which game), and no decompiled code is pasted anywhere
 
 ## Personal data
 

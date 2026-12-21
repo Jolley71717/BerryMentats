@@ -1,17 +1,12 @@
 #include "trace/Trace.h"
 
-#include <F4SE/Impl/PCH.h>
-#include <RE/B/BSGraphics.h>
-#include <RE/T/TESForm.h>
-
-#include "trace/CommonLibNames.h"
+#include "game/CommonLibNames.h"
 #include "trace/Decode.h"
+#include "trace/Game.h"
 #include "trace/Picks.h"
 #include "trace/Probes.h"
 #include "trace/Record.h"
 #include "trace/Stub.h"
-
-#include <REL/Offset2ID.h>
 
 #include <Windows.h>
 #include <winternl.h>
@@ -27,9 +22,6 @@
 #include <string>
 #include <vector>
 
-// wingdi.h defines ERROR, which collides with REX::ERROR.
-#undef ERROR
-
 namespace Trace
 {
 	namespace
@@ -38,53 +30,6 @@ namespace Trace
 		using Probes::COUNT;
 		using Probes::Kind;
 		using Probes::PROBES;
-
-		// Every patched probe's Address Library ID, spelled out for the engine audit, in the table's
-		// order (marks have none). AddressesMatch holds the two lists together.
-		constexpr std::array ADDRESSES{
-			REL::ID{ 2229913 },  // +C742F0 Actor_Reset3D
-			REL::ID{ 2230341 },  // +CA2550 Actor_Reset3DRun
-			REL::ID{ 2231882 },  // +D02600 AIProcess::Update3dModel
-			REL::ID{ 2200153 },  // +4C18D0 ReleaseList_4C18D0
-			REL::ID{ 2229181 },  // +C45150 TaskQueue_Drain
-			REL::ID{ 2227616 },  // +BD6CE0, 0x60 past it the thunk +BD6D40, +BD7240's one way in: JobList_MainStep (wrapped)
-			REL::ID{ 2268879 },  // +16884A0 JobList_Wait
-			REL::ID{ 1455516 },  // +25683B0 Actor's vtable (slot 0xCF: Actor::Update)
-			REL::ID{ 2229759 },  // +C66910 Actor_MoveStep
-			REL::ID{ 2230460 },  // +CAB070 Actor::ApplyMovementDelta
-			REL::ID{ 2229706 },  // +C60B50 Actor::SetPosition
-			REL::ID{ 2230399 },  // +CA5F90 Actor_Swim
-			REL::ID{ 2230557 },  // +CB3560 Actor_Subgraph_CB3560
-			REL::ID{ 2230558 },  // +CB37A0 Actor_WeaponSubgraph_CB37A0
-			REL::ID{ 2207743 },  // +66B550 TESQuest::SetStage
-			REL::ID{ 2207732 },  // +66ACE0 TESQuest::SetCompleted
-			REL::ID{ 2207701 },  // +668260 QuestEvent_668260
-			REL::ID{ 2195107 },  // +3903E0 Workshop::Budget::AddObject
-			REL::ID{ 2195108 },  // +3905A0 Workshop::Budget::RemoveObject
-			REL::ID{ 2193273 },  // +319310, its call of Actor_GetLevel at offset 0x8B
-			REL::ID{ 2193259 },  // +317630 TESLeveledList::CalculateCurrentFormList, its call of Actor_GetLevel at offset 0x330
-			REL::ID{ 2228915 },  // +C336B0 Pump_C336B0
-			REL::ID{ 2228916 },  // +C33950 Pump_C33950
-			REL::ID{ 2228984 },  // +C3A010 Pump_C3A010
-			REL::ID{ 2228998 },  // +C3B030 Pump_C3B030
-			REL::ID{ 2229119 },  // +C42470 Pump_C42470
-		};
-
-		consteval bool AddressesMatch()
-		{
-			std::size_t next = 0;
-			for (const auto& probe : PROBES) {
-				if (probe.kind == Kind::kMark) {
-					continue;
-				}
-				if (next >= ADDRESSES.size() || ADDRESSES[next].id() != probe.id) {
-					return false;
-				}
-				++next;
-			}
-			return next == ADDRESSES.size();
-		}
-		static_assert(AddressesMatch(), "EngineTrace: ADDRESSES and Probes::PROBES name different IDs");
 
 		constexpr std::size_t MEMORY = 64 * 1024;  // the stubs' memory: one allocation granule, room for 255 stubs
 		// Its first bytes: the unwind data every stub's RUNTIME_FUNCTIONs point at (Stub::SAVE_UNWIND, Stub::WRAP_UNWIND).
@@ -149,13 +94,13 @@ namespace Trace
 				return 0;
 			}
 			__try {
-				return reinterpret_cast<const RE::TESForm*>(a_form)->GetFormID();
+				return Game::FormId(a_form);
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
 				return 0;
 			}
 		}
 
-		std::uint32_t Pick(Probes::Arg a_arg, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8)
+		std::uint32_t Pick(Probes::Arg a_arg, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8, std::uint64_t a_r9)
 		{
 			std::uint64_t value = 0;
 			switch (a_arg.from) {
@@ -170,13 +115,16 @@ namespace Trace
 			case Probes::From::kR8:
 				value = a_r8;
 				break;
+			case Probes::From::kR9:
+				value = a_r9;
+				break;
 			}
 			return a_arg.as == Probes::As::kForm ? FormIdAt(value) : Probes::Value(a_arg.as, value);
 		}
 
 		// What every stub calls (Stub.h), on whatever thread the engine ran the probed code. No lock, no allocation. A wrap's
 		// stub calls it again as the function returns, with Stub::EXIT in a_probe: that row's extra is 1 (0 as it entered).
-		void Record(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8)
+		void Record(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8, std::uint64_t a_r9)
 		{
 			const bool returned = (a_probe & Stub::EXIT) != 0;
 			const auto i = a_probe & ~Stub::EXIT;
@@ -190,8 +138,8 @@ namespace Trace
 				return;
 			}
 			const auto& probe = PROBES[i];
-			const auto  tag = returned ? 0 : Pick(probe.tag, a_rcx, a_rdx, a_r8);
-			const auto  extra = probe.kind == Kind::kWrap ? (returned ? 1u : 0u) : Pick(probe.extra, a_rcx, a_rdx, a_r8);
+			const auto  tag = returned ? 0 : Pick(probe.tag, a_rcx, a_rdx, a_r8, a_r9);
+			const auto  extra = probe.kind == Kind::kWrap ? (returned ? 1u : 0u) : Pick(probe.extra, a_rcx, a_rdx, a_r8, a_r9);
 			recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), tag, extra);
 		}
 
@@ -249,33 +197,6 @@ namespace Trace
 			const auto at = Decode::Follow(a_target, ReadMemory, owned);
 			const auto name = ModuleName(static_cast<std::uintptr_t>(at));
 			return name.empty() ? std::string{ "a hook in memory no module owns" } : std::format("{}'s hook", name);
-		}
-
-		// The Address Library's offset for an ID, exactly: REL::ID's own lookup ends the game for an ID it lacks (and,
-		// with a version-0 file, gives a neighbour's offset), so a picked ID is looked up here, sorted from Offset2ID.
-		std::optional<std::uint32_t> OffsetOf(std::uint32_t a_id)
-		{
-			static const auto byId = [] {
-				auto* const offsets = REL::Offset2ID::GetSingleton();
-				if (offsets->size() == 0) {
-					offsets->load_v2();  // a version-0 or version-2 file (the F4SE Address Library for 1.11.240)
-				}
-				if (offsets->size() == 0) {
-					offsets->load_v5();
-				}
-				std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
-				out.reserve(offsets->size());
-				for (const auto& m : *offsets) {
-					out.emplace_back(m.id, m.offset);
-				}
-				std::ranges::sort(out);
-				return out;
-			}();
-			const auto at = std::ranges::lower_bound(byId, std::pair<std::uint64_t, std::uint64_t>{ a_id, 0 });
-			if (at == byId.end() || at->first != a_id || at->second > UINT32_MAX) {
-				return std::nullopt;
-			}
-			return static_cast<std::uint32_t>(at->second);
 		}
 
 		// Whether a_address is in a_module's image.
@@ -502,8 +423,8 @@ namespace Trace
 			std::memcpy(bytes.data(), reinterpret_cast<const void*>(a_at), bytes.size());
 			const auto stacked = Decode::StackOn(bytes, a_at, ReadMemory);
 			if (!stacked) {
-				return std::format("it begins {}, not as 1.11.240 has it, nor with another plugin's jump (E9 or FF 25)",
-					Hex({ bytes.data(), (std::min)(a_show, bytes.size()) }));
+				return std::format("it begins {}, not as {} has it, nor with another plugin's jump (E9 or FF 25)",
+					Hex({ bytes.data(), (std::min)(a_show, bytes.size()) }), Game::VERSION);
 			}
 			if (!stacked->Ok()) {
 				return stacked->refused;
@@ -514,16 +435,19 @@ namespace Trace
 			return {};
 		}
 
-		// A built-in probe's place, checked against what 1.11.240 has there (or stacked on another plugin's hook found there).
+		// A built-in probe's place, checked against what the game's version the table was read in has there (or stacked on another plugin's hook found there).
 		std::string BuiltInSite(const Probes::Probe& a_probe, Site& a_site)
 		{
 			const auto image = ImageBase();
-			const REL::ID id{ a_probe.id };
-			const bool    offset = a_probe.kind == Kind::kCall || a_probe.kind == Kind::kWrap;  // the place is at + past the ID's function
-			if (static_cast<std::uint32_t>(id.offset()) != (offset ? a_probe.rva - a_probe.at : a_probe.rva)) {
-				return std::format("the Address Library puts ID {} at +{:X}, not where 1.11.240 has it", a_probe.id, id.offset());
+			const auto    found = Game::BuiltInOffset(a_probe.id);
+			if (!found) {
+				return std::format("the Address Library has no ID {}", a_probe.id);
 			}
-			const auto base = id.address();
+			const bool    offset = a_probe.kind == Kind::kCall || a_probe.kind == Kind::kWrap;  // the place is at + past the ID's function
+			if (*found != (offset ? a_probe.rva - a_probe.at : a_probe.rva)) {
+				return std::format("the Address Library puts ID {} at +{:X}, not where {} has it", a_probe.id, *found, Game::VERSION);
+			}
+			const auto base = image + *found;
 			switch (a_probe.kind) {
 			case Kind::kEntry:
 			case Kind::kWrap:
@@ -543,13 +467,13 @@ namespace Trace
 				{
 					// A call of the game's function, or of another module's code (another plugin's hook of the call: it
 					// called the game's function itself, so the stub calls it on). A call of another of the game's own
-					// functions is not 1.11.240's and is refused.
+					// functions is not what the table was read against, and is refused.
 					a_site.at = base + a_probe.at;
 					std::array<std::uint8_t, 5> bytes{};
 					std::memcpy(bytes.data(), reinterpret_cast<const void*>(a_site.at), bytes.size());
 					const auto target = Stub::CallTarget(bytes, a_site.at);
 					if (!target || (*target != image + a_probe.target && InImage(GetModuleHandleW(nullptr), *target))) {
-						return std::format("+{:X} holds {}, not 1.11.240's call of +{:X} nor a call of another module's hook", a_probe.rva, Hex(bytes), a_probe.target);
+						return std::format("+{:X} holds {}, not {}'s call of +{:X} nor a call of another module's hook", a_probe.rva, Hex(bytes), Game::VERSION, a_probe.target);
 					}
 					a_site.next = *target;
 					if (*target != image + a_probe.target) {
@@ -568,7 +492,7 @@ namespace Trace
 						return std::format("slot 0x{:X} is null: no function to go on to", a_probe.at);
 					}
 					if (current != image + a_probe.target && InImage(GetModuleHandleW(nullptr), current)) {
-						return std::format("slot 0x{:X} holds +{:X}, not 1.11.240's +{:X} nor another module's hook", a_probe.at, current - image, a_probe.target);
+						return std::format("slot 0x{:X} holds +{:X}, not {}'s +{:X} nor another module's hook", a_probe.at, current - image, Game::VERSION, a_probe.target);
 					}
 					a_site.next = current;
 					if (current != image + a_probe.target) {
@@ -605,7 +529,7 @@ namespace Trace
 			return {};
 		}
 
-		// Probe a_i's stub written and its patch made ready; or why not (1.11.240's bytes not there, no room, out of reach).
+		// Probe a_i's stub written and its patch made ready; or why not (the game's bytes not there, no room, out of reach).
 		std::string Prepare(std::size_t a_i, Patch& a_patch)
 		{
 			const auto kind = a_i < COUNT ? PROBES[a_i].kind : Kind::kEntry;
@@ -681,9 +605,7 @@ namespace Trace
 		std::string Put(std::span<const std::size_t> a_probes)
 		{
 			if (frameCount.load() == nullptr) {
-				if (const auto graphics = RE::BSGraphics::State::GetSingleton()) {
-					frameCount = &graphics->frameCount;
-				}
+				frameCount = Game::FrameCount();
 			}
 			if (memory == 0) {
 				memory = host->StubMemory(MEMORY);
@@ -831,7 +753,7 @@ namespace Trace
 			return out;
 		}
 
-		// The local names file, read the first time a word isn't a probe's or CommonLibF4's name (Picks::LocalNames).
+		// The local names file, read the first time a word isn't a probe's or the shipped table's name (Picks::LocalNames).
 		void ReadLocalNames()
 		{
 			if (localRead) {
@@ -876,7 +798,7 @@ namespace Trace
 			if (const auto k = picks.FindId(id)) {
 				return COUNT + *k;
 			}
-			const auto rva = OffsetOf(id);
+			const auto rva = Game::OffsetOf(id);
 			if (!rva) {
 				a_why = std::format("ID {} is not in the Address Library", id);
 				return std::nullopt;
@@ -1017,6 +939,9 @@ namespace Trace
 			return;
 		}
 		const auto probe = Probes::FindMark(static_cast<std::uint32_t>(a_mark));
+		if (probe >= COUNT) {
+			return;  // a mark this game's table hasn't: COUNT is the first picked probe's number, not this one's
+		}
 		const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
 		recorder.Record(probe, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), a_tag, a_extra);
 	}
@@ -1107,7 +1032,8 @@ namespace Trace
 				return error;
 			}
 			if (span >= COUNT || (PROBES[span].kind != Kind::kWrap && !(PROBES[span].kind == Kind::kMark && PROBES[span].mark == MarkId::kFrame))) {
-				return std::format("error: {} has no begin and end rows (a wrap probe, or f4mp_frame)", words[1].text);
+				constexpr bool frameMark = Probes::MarkIn(PROBES, MarkId::kFrame) < COUNT;
+				return std::format("error: {} has no begin and end rows ({})", words[1].text, frameMark ? "a wrap probe, or f4mp_frame" : "a wrap probe");
 			}
 			const auto taken = recorder.Take();
 			const auto between = Inside(taken.rows, span, *inside);

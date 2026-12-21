@@ -1,11 +1,12 @@
 #include "plugin/Console.h"
+#include "plugin/Game.h"
 #include "plugin/Text.h"
+#include "trace/Game.h"
 #include "trace/Trace.h"
 
 #include <spdlog/spdlog.h>
 
 #include <Windows.h>
-#include <ShlObj.h>
 
 #include <array>
 #include <atomic>
@@ -20,17 +21,18 @@
 #include <tuple>
 #include <utility>
 
-// wingdi.h defines ERROR, which collides with REX::ERROR.
-#undef ERROR
+// This DLL, as the linker has it: its module handle is its address.
+extern "C" IMAGE_DOS_HEADER __ImageBase;
 
 // The plugin around the trace core (src/trace): its host (stub memory, its own log, its rows file), its ini, its console
-// command (Console.cpp), F4SE's messages (other plugins' marks, Mark.h) and a call on the main thread each frame.
+// command (Console.cpp) and a call on the main thread each frame. The same for every game: what differs is Game.h's.
+// The load entry point and the script extender's messages are each game's src/<game>/Plugin.cpp.
 namespace Plugin
 {
 	namespace
 	{
 		// a_size bytes of our own, executable, within a jump's reach (1.5 GB either way) of the game's code: the probes'
-		// stubs (up to 64 KB). Not F4SE's trampoline, which is small and shared.
+		// stubs (up to 64 KB). Not the script extender's trampoline, which is small and shared.
 		std::uintptr_t AllocateNear(std::uintptr_t a_image, std::size_t a_size)
 		{
 			SYSTEM_INFO info{};
@@ -60,33 +62,20 @@ namespace Plugin
 			return 0;
 		}
 
-		// The folder F4SE writes the plugin's log to: Documents\My Games\<the game's save folder>\F4SE (F4SE::Init).
-		std::filesystem::path LogFolder()
-		{
-			wchar_t* documents = nullptr;
-			if (SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, &documents) != 0 || !documents) {
-				if (documents) {
-					CoTaskMemFree(documents);
-				}
-				return {};
-			}
-			std::filesystem::path folder{ documents };
-			CoTaskMemFree(documents);
-			return folder / "My Games" / F4SE::GetSaveFolderName() / "F4SE";
-		}
+		HMODULE ThisModule() { return reinterpret_cast<HMODULE>(&__ImageBase); }
 
 		class PluginHost final : public Trace::Host
 		{
 		public:
 			std::uintptr_t StubMemory(std::size_t a_size) override { return AllocateNear(reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)), a_size); }
 
-			void Info(std::string_view a_line) override { REX::INFO("{}", a_line); }
-			void Warn(std::string_view a_line) override { REX::WARN("{}", a_line); }
+			void Info(std::string_view a_line) override { Game::Info(a_line); }
+			void Warn(std::string_view a_line) override { Game::Warn(a_line); }
 			void Flush() override { spdlog::default_logger_raw()->flush(); }
 
 			bool WriteRows(std::string_view a_name, std::span<const std::string> a_lines) override
 			{
-				const auto folder = LogFolder();
+				const auto folder = Game::LogFolder();
 				if (folder.empty()) {
 					return false;
 				}
@@ -107,11 +96,11 @@ namespace Plugin
 		bool                       warnedThread = false;
 		constexpr std::uint32_t    PLAYER = 0x14;  // the player character, the `players` filter's one actor here
 
-		// The plugin's DLL's own path (Data\F4SE\Plugins\<the plugin>.dll), or nothing.
+		// The plugin's DLL's own path (Data\<F4SE or SKSE>\Plugins\<the plugin>.dll), or nothing.
 		std::filesystem::path DllPath()
 		{
 			std::array<wchar_t, 32768> buffer{};
-			const auto                 length = GetModuleFileNameW(reinterpret_cast<HMODULE>(REX::W32::GetCurrentModule()), buffer.data(), static_cast<DWORD>(buffer.size()));
+			const auto                 length = GetModuleFileNameW(ThisModule(), buffer.data(), static_cast<DWORD>(buffer.size()));
 			if (length == 0 || length >= buffer.size()) {
 				return {};
 			}
@@ -133,8 +122,8 @@ namespace Plugin
 			return text.str();
 		}
 
-		// The plugin's ini: the DLL's own path with .ini for .dll (Data\F4SE\Plugins\<the plugin>.ini), so it is named
-		// as the DLL is. Its [Trace] sProbes (built-in probes' names, Address Library IDs, CommonLibF4's names: Picks.h),
+		// The plugin's ini: the DLL's own path with .ini for .dll (Data\<F4SE or SKSE>\Plugins\<the plugin>.ini), so it is named
+		// as the DLL is. Its [Trace] sProbes (built-in probes' names, Address Library IDs, CommonLib's names: Picks.h),
 		// or nothing.
 		std::string ReadProbes()
 		{
@@ -145,7 +134,7 @@ namespace Plugin
 			path.replace_extension(L".ini");
 			std::ifstream file{ path, std::ios::binary };
 			if (!file) {
-				REX::INFO("EngineTrace: no {}: nothing is put in until the console command asks", path.filename().string());
+				Game::Info(std::format("EngineTrace: no {}: nothing is put in until the console command asks", path.filename().string()));
 				return {};
 			}
 			std::ostringstream text;
@@ -153,34 +142,29 @@ namespace Plugin
 			return Text::IniValue(text.str(), "Trace", "sProbes").value_or("");
 		}
 
-		// Main::OnIdle +C339D0 (ID 2228917) runs once a frame on the main thread. At +C34799 (+0xDC9), right after its call
-		// of Console_RunQueuedCommands (+C34794, which F4Multiplayer hooks: not that one), it calls +BB91E0 (ID 4483602), a
-		// void function of no arguments with that one caller. That call goes through ours: the game's first, then the
-		// frame's work here. Its bytes are checked before (E8 and that target), so a game or another plugin that differs
-		// gets a line in the log, not a patch.
+		// The call in the game's frame that goes through ours (Game::FRAME_CALL, each game's own and read in its code): the
+		// game's first, then the frame's work here. Its bytes are checked before (E8 and that target), so a game or another
+		// plugin that differs gets a line in the log, not a patch.
 		namespace Frame
 		{
-			constexpr std::uintptr_t ON_IDLE_CALL = 0xDC9;
-			constexpr std::uintptr_t CALL_RVA = 0xC34799;
-			constexpr std::uintptr_t TARGET_RVA = 0xBB91E0;
-
-			REL::Relocation<void()> original;
+			void (*original)() = nullptr;
 
 			void Run()
 			{
 				if (GetCurrentThreadId() != mainThread) {
 					if (!warnedThread) {
 						warnedThread = true;
-						REX::WARN("EngineTrace: the frame call came on thread {}, not the main thread {}: nothing done there", GetCurrentThreadId(), mainThread);
+						Game::Warn(std::format("EngineTrace: the frame call came on thread {}, not the main thread {}: nothing done there", GetCurrentThreadId(), mainThread));
 					}
 					return;
 				}
 				if (!pending.empty() && dataReady.load()) {
 					// Not at load: once every plugin has hooked what it hooks at load and the game's data is in. A probe's
 					// place another plugin has patched by then is refused (its bytes checked first).
-					REX::INFO("EngineTrace: sProbes: {}", Trace::Command("on " + pending));
+					Game::Info(std::format("EngineTrace: sProbes: {}", Trace::Command("on " + pending)));
 					pending.clear();
 				}
+				Console::RunQueued();
 				Trace::Tick();
 			}
 
@@ -192,26 +176,32 @@ namespace Plugin
 
 			std::string Install()
 			{
-				const REL::Relocation<std::uintptr_t> onIdle{ REL::ID{ 2228917 } };  // +C339D0 Main::OnIdle
-				const REL::Relocation<std::uintptr_t> target{ REL::ID{ 4483602 } };  // +BB91E0
-				const auto                            image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-				const auto                            site = onIdle.address() + ON_IDLE_CALL;
-				if (site - image != CALL_RVA || target.address() - image != TARGET_RVA) {
-					return std::format("the Address Library puts OnIdle's call at +{:X} and its target at +{:X}, not 1.11.240's", site - image, target.address() - image);
+				const auto& call = Game::FRAME_CALL;
+				const auto  function = Trace::Game::BuiltInOffset(call.function);
+				const auto  target = Trace::Game::BuiltInOffset(call.target);
+				if (!function || !target) {
+					return std::format("the Address Library has no ID {}", function ? call.target : call.function);
 				}
+				if (*function + call.offset != call.rva || *target != call.targetRva) {
+					return std::format("the Address Library puts the frame's call at +{:X} and its target at +{:X}, not {}'s", *function + call.offset, *target, Trace::Game::VERSION);
+				}
+				const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+				const auto site = image + call.rva;
 				const auto bytes = reinterpret_cast<const std::uint8_t*>(site);
 				std::int32_t rel = 0;
 				std::memcpy(&rel, bytes + 1, sizeof(rel));
-				if (bytes[0] != 0xE8 || site + 5 + rel != target.address()) {
-					return std::format("+{:X} is not 1.11.240's call of +{:X} (another plugin's hook?)", CALL_RVA, TARGET_RVA);
+				if (bytes[0] != 0xE8 || site + 5 + rel != image + call.targetRva) {
+					return std::format("+{:X} is not {}'s call of +{:X} (another plugin's hook?)", call.rva, Trace::Game::VERSION, call.targetRva);
 				}
-				original = REL::GetTrampoline().write_call<5>(site, &Hook);
+				// Set before the call is written: nothing runs the hook without it, whichever way the write is ordered.
+				original = reinterpret_cast<void (*)()>(image + call.targetRva);
+				Game::WriteCall(site, &Hook);
 				return {};
 			}
 		}
 
 		// A line in the log when the game faults, so the last seconds before a crash are in it. The log's own lines are
-		// flushed one by one (CommonLibF4's F4SE::Init sets spdlog's flush_on to the log's level), but between the
+		// flushed one by one (both CommonLibs' Init sets spdlog's flush_on to the log's level), but between the
 		// 10-second lines, and with recording off, the plugin writes nothing: a crash left no line of ours near it. A
 		// vectored exception handler put first in line sees a fault on the faulting thread before any frame handler, and
 		// before any crash logger's vectored handler put in earlier (one put first in line later runs before it).
@@ -316,86 +306,57 @@ namespace Plugin
 				return { base, base + nt->OptionalHeader.SizeOfImage };
 			}
 
-			// At load, once F4SE::Init has made the log: the log opened again to append to, and the handler put first in
+			// At load, once the script extender's Init has made the log: the log opened again to append to, and the handler put first in
 			// line. Appends from the two handles don't overwrite each other (FILE_APPEND_DATA here, spdlog's "ab").
 			std::string Install()
 			{
-				const auto folder = LogFolder();
+				const auto folder = Game::LogFolder();
 				if (folder.empty()) {
 					return "no log folder";
 				}
-				file = CreateFileW((folder / std::format("{}.log", F4SE::GetPluginName())).c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+				file = CreateFileW((folder / std::format("{}.log", Game::PluginName())).c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
 					OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 				if (file == INVALID_HANDLE_VALUE) {
 					return std::format("the log could not be opened again (error {})", GetLastError());
 				}
 				std::tie(gameBase, gameEnd) = Span(GetModuleHandleW(nullptr));
-				std::tie(ownBase, ownEnd) = Span(reinterpret_cast<HMODULE>(REX::W32::GetCurrentModule()));
+				std::tie(ownBase, ownEnd) = Span(ThisModule());
 				if (!AddVectoredExceptionHandler(1, OnException)) {
 					return "AddVectoredExceptionHandler failed";
 				}
 				return {};
 			}
 		}
+	}
 
-		void OnMessage(F4SE::MessagingInterface::Message* a_message)
-		{
-			if (!a_message) {
-				return;
-			}
-			if (a_message->sender && std::string_view{ a_message->sender } == "F4SE") {
-				if (a_message->type == F4SE::MessagingInterface::kGameDataReady) {
-					dataReady = true;
-				}
-				return;
-			}
-			Trace::OnMessage(a_message->type, a_message->data, a_message->dataLen);
+	void Start()
+	{
+		if (Game::PluginName() != Trace::RECEIVER) {
+			Game::Warn(std::format("EngineTrace: {} knows the plugin as {}, the trace as {}: marks sent to {} won't arrive (xmake.lua's NAME and Mark.h's RECEIVER differ)",
+				Trace::Game::EXTENDER, Game::PluginName(), Trace::RECEIVER, Trace::RECEIVER));
+		}
+		Game::Info(std::format("EngineTrace: for {} {}", Trace::Game::NAME, Trace::Game::VERSION));
+		mainThread = GetCurrentThreadId();  // the script extenders load plugins on the game's main thread
+		Trace::Init(host, static_cast<std::uint32_t>(mainThread));
+		// The players filter's list: the player character, the one player the game itself knows. A co-op mod's stand-ins
+		// aren't known here (docs/ENGINE-TRACE.md, "The players filter"): `only <formid>` names one of them.
+		const std::array players{ PLAYER };
+		Trace::SetPlayers(players);
+
+		const auto frameWhy = Frame::Install();
+		if (!frameWhy.empty()) {
+			Game::Warn(std::format("EngineTrace: no frame call ({}): the ini's probes aren't put in and the 10-second lines don't come; the console command still works on the main thread", frameWhy));
+		}
+		Game::Info(std::format("EngineTrace: {}", Console::Install(static_cast<std::uint32_t>(mainThread), frameWhy.empty())));
+		if (const auto why = Faults::Install(); !why.empty()) {
+			Game::Warn(std::format("EngineTrace: no line in the log when the game faults ({})", why));
+		}
+
+		pending = ReadProbes();
+		if (!pending.empty()) {
+			Game::Info(std::format("EngineTrace: sProbes = {}: put in at the first frame after the game's data is loaded, recording from then", pending));
 		}
 	}
-}
 
-F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
-{
-	// One call stub of 14 bytes: the frame call (Plugin::Frame).
-	F4SE::Init(a_f4se, { .trampoline = true, .trampolineSize = 64 });
-
-	using namespace Plugin;
-	if (F4SE::GetPluginName() != Trace::RECEIVER) {
-		REX::WARN("EngineTrace: F4SE knows the plugin as {}, the trace as {}: marks sent to {} won't arrive (xmake.lua's NAME and Mark.h's RECEIVER differ)",
-			F4SE::GetPluginName(), Trace::RECEIVER, Trace::RECEIVER);
-	}
-	mainThread = GetCurrentThreadId();  // F4SE loads plugins on the game's main thread
-	Trace::Init(host, static_cast<std::uint32_t>(mainThread));
-	// The players filter's list: the player character, the one player the game itself knows. F4Multiplayer's stand-ins
-	// aren't known here (docs/ENGINE-TRACE.md, "The players filter"): `only <formid>` names one of them.
-	const std::array players{ PLAYER };
-	Trace::SetPlayers(players);
-
-	if (const auto why = Frame::Install(); !why.empty()) {
-		REX::WARN("EngineTrace: no frame call ({}): the ini's probes aren't put in and the 10-second lines don't come; the console command still works", why);
-	}
-	REX::INFO("EngineTrace: {}", Console::Install(static_cast<std::uint32_t>(mainThread)));
-	if (const auto why = Faults::Install(); !why.empty()) {
-		REX::WARN("EngineTrace: no line in the log when the game faults ({})", why);
-	}
-
-	pending = ReadProbes();
-	if (!pending.empty()) {
-		REX::INFO("EngineTrace: sProbes = {}: put in at the first frame after the game's data is loaded, recording from then", pending);
-	}
-
-	// Two listeners. F4SE's own messages (kGameDataReady, which lets the ini's probes in) go only to a listener registered
-	// for the sender "F4SE": a null sender is F4SE's "all plugins", which leaves F4SE's own out (the first game test of
-	// 0.1.0 rc1: the ini's probes never went in). The null one takes other plugins' marks (Dispatch to RECEIVER).
-	if (const auto messaging = F4SE::GetMessagingInterface(); !messaging) {
-		REX::WARN("EngineTrace: no F4SE messages: the ini's probes wait for a console command, and no marks arrive");
-	} else {
-		if (!messaging->RegisterListener(OnMessage, std::string_view{ "F4SE" })) {
-			REX::WARN("EngineTrace: no F4SE messages: the ini's probes wait for a console command");
-		}
-		if (!messaging->RegisterListener(OnMessage, std::string_view{})) {
-			REX::WARN("EngineTrace: no other plugins' messages: no marks arrive");
-		}
-	}
-	return true;
+	void DataReady() { dataReady = true; }
 }

@@ -1,6 +1,7 @@
 # Contributing
 
-This is an F4SE plugin for Fallout 4 (a native C++23 DLL loaded into the game) that probes the engine's functions and
+This is an F4SE plugin for Fallout 4 and an SKSE plugin for Skyrim Special Edition (a native C++23 DLL for each, built
+from one source) that probes the engine's functions and
 records their calls. This page says how to build, test and submit a change, and the few rules that keep the project
 safe. AGENTS.md holds the maintainer's standing rules; they apply to people as much as to AI agents.
 
@@ -20,7 +21,8 @@ maintainer has looked: that is how malware is spread on GitHub.
 ## Building
 
 You need Visual Studio 2022 (the "Desktop development with C++" workload), Git and [xmake](https://xmake.io) 3.0 or
-newer. Clone with submodules: [CommonLibF4](https://github.com/libxse/commonlibf4) lives in `lib/commonlibf4` and
+newer. Clone with submodules: [CommonLibF4](https://github.com/libxse/commonlibf4) lives in `lib/commonlibf4`,
+[CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) (pinned to a commit) in `lib/commonlibsse-ng` and
 [Zydis](https://github.com/zyantific/zydis) (the x64 decoder, pinned to its v4.1.1 tag) in `lib/zydis`, and each has a
 submodule of its own, so `--recurse-submodules` matters (or, after a plain clone,
 `git submodule update --init --recursive`).
@@ -32,7 +34,19 @@ xmake build
 
 The first build fetches spdlog through xmake's package manager. The plugin lands in
 `build\windows\x64\releasedbg\` (the DLL and its .pdb); copy the DLL to `Data\F4SE\Plugins\` to try it. A build never
-copies itself into a game folder. Don't build while the game runs with the plugin loaded: the DLL is in use.
+copies itself into a game folder.
+
+That is the Fallout 4 plugin. The Skyrim one is a configuration of its own, best kept in a folder of its own:
+
+```bat
+xmake config -c -m releasedbg --game=skyrim -o build-skyrim
+xmake build
+```
+
+It lands in `build-skyrim\windows\x64\releasedbg\`, and its DLL goes to `Data\SKSE\Plugins\`. Both DLLs have the same
+name; each script extender loads only its own. `xmake config -c -m releasedbg --game=fallout4 -o build` goes back.
+
+Don't build while the game runs with the plugin loaded: the DLL is in use.
 
 ## Tests
 
@@ -50,29 +64,33 @@ number of failed tests; pass a substring as the first argument to run only the t
 crash, `abort()`, `std::terminate`; exit code 99) or `EXITED in <test>` (an `exit()` in a test; its own exit code).
 `xmake config --analyze=y` turns on the MSVC code analyser for our own sources.
 
-Set `BM_GAME_EXE` to the path of Fallout 4 1.11.240's `Fallout4.exe` and the decoder's tests also plan every built-in
+Each game's build has its own `UnitTests.exe`: the shared tests (`tests/*.cpp`) with that game's probe table, and the
+game's own (`tests/<game>`).
+
+Set `BM_GAME_EXE` to the path of the build's game, Fallout 4 1.11.240's `Fallout4.exe` or Skyrim 1.7.104's
+`SkyrimSE.exe`, and the decoder's tests also plan every built-in
 entry probe from the real exe, which must match the table; set `BM_SWEEP` as well to plan every function in it and
 print the refusals by reason. Without it those checks are skipped. Nothing of the exe is written anywhere.
 
 The tests also build and run on Linux with g++ 14 or newer (`xmake f -p linux --toolchain=gcc`: everything but the
-plugin and the core, which need CommonLibF4 and MSVC; the decoder and Zydis build there too, so `lib/zydis` and its
+plugin and the core, which need a CommonLib and MSVC; the decoder and Zydis build there too, so `lib/zydis` and its
 Zycore are needed). GitHub runs them there for every pull request
 (`.github/workflows/tests.yml`), and `.github/workflows/build.yml` builds the plugin and runs every test on Windows for
 the maintainer's branches.
 
-Anything that touches the game (`src/plugin`, `src/trace/Trace.cpp`) can only be tested in a game. Say in the pull
+Anything that touches the game (`src/plugin`, `src/trace/Trace.cpp`, `src/<game>`) can only be tested in a game. Say in the pull
 request whether you ran it in a game and what you saw; "not tested in a game" is a fine answer, as long as it is said.
 
 ## Engine work
 
-A probe, a hook or an engine call is written only after reading what the game does in its own code (1.11.240), and
-its comment cites the function's `+RVA` and Address Library ID. A probe goes in `src/trace/Probes.h` with that
-evidence and its ID is spelled out again in `src/trace/Trace.cpp` (a unit test holds the two together). Decompiled
+A probe, a hook or an engine call is written only after reading what the game does in its own code (Fallout 4 1.11.240, Skyrim 1.7.104), and
+its comment cites the function's `+RVA` and Address Library ID. A probe goes in the game's table,
+`src/<game>/game/ProbeTable.h`, with that evidence and its ID is spelled out again in `src/<game>/Game.cpp` (a unit test holds the two together). Decompiled
 game code never goes in the repository, a commit, a pull request or an issue: cite addresses, describe what the code
 does in your own words.
 
-The names that ship (`src/trace/CommonLibNames.h`) come only from CommonLibF4's headers: after updating
-`lib/commonlibf4`, run `xmake l tools/names.lua` and commit the result (`--check` says whether it is up to date; the
+The names that ship (`src/<game>/game/CommonLibNames.h`) come only from each game's CommonLib: after updating
+`lib/commonlibf4` or `lib/commonlibsse-ng`, run `xmake l tools/names.lua` and commit the result (`--check` says whether it is up to date; the
 Linux tests run it). Never add names from a decompile to it: those belong in a user's own `<plugin>-names.tsv`, which
 is never committed.
 

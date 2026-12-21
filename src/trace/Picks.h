@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "game/Info.h"
 #include "trace/Names.h"
 #include "trace/Probes.h"
 
@@ -26,7 +27,7 @@ namespace Trace::Picks
 		std::uint32_t id = 0;
 		std::uint32_t rva = 0;
 		std::string   name;    // what the lists and rows call it: its name when one is known, else ID_<id>
-		std::string   source;  // where the name came from: "CommonLibF4", the local names file's name, or "" (none known)
+		std::string   source;  // where the name came from: the CommonLib (Game::COMMONLIB), the local names file's name, or "" (none known)
 	};
 
 	// The names a local file gives (Names::ScanLocal): its owner's, from a decompile of their own game, never shipped.
@@ -82,7 +83,7 @@ namespace Trace::Picks
 		std::string                  error;
 	};
 
-	// One word: a built-in probe's name; a decimal Address Library ID; a name the shipped table (CommonLibF4's) gives
+	// One word: a built-in probe's name; a decimal Address Library ID; a name the shipped table (the game's CommonLib's) gives
 	// one ID; or one the local names file gives one ID. `ID_<n>` is the name a picked probe with no known name lists as.
 	inline Resolved Resolve(std::string_view a_word, std::span<const Names::Entry> a_shipped, const LocalNames& a_local, std::string_view a_localName)
 	{
@@ -98,7 +99,7 @@ namespace Trace::Picks
 		const auto named = [&](std::uint32_t a_id) {
 			if (const auto shipped = Names::NameIn(a_shipped, a_id); !shipped.empty()) {
 				out.name = shipped;
-				out.source = "CommonLibF4";
+				out.source = Game::COMMONLIB;
 			} else if (const auto local = a_local.NameOf(a_id); !local.empty()) {
 				out.name = local;
 				out.source = a_localName;
@@ -128,11 +129,11 @@ namespace Trace::Picks
 			}
 			return false;
 		};
-		if (pick(Names::IdsIn(a_shipped, a_word), "CommonLibF4") || pick(a_local.IdsOf(a_word), a_localName)) {
+		if (pick(Names::IdsIn(a_shipped, a_word), Game::COMMONLIB) || pick(a_local.IdsOf(a_word), a_localName)) {
 			return out;
 		}
-		out.error = a_local.Size() == 0 ? std::format("no probe, ID or CommonLibF4 name {} (enginetrace list)", a_word)
-		                                 : std::format("no probe, ID or name {} in CommonLibF4 or {} (enginetrace list)", a_word, a_localName);
+		out.error = a_local.Size() == 0 ? std::format("no probe, ID or {} name {} (enginetrace list)", Game::COMMONLIB, a_word)
+		                                 : std::format("no probe, ID or name {} in {} or {} (enginetrace list)", a_word, Game::COMMONLIB, a_localName);
 		return out;
 	}
 

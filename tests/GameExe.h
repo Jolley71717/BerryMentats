@@ -1,7 +1,7 @@
 #pragma once
 
 // The game's exe from disk, laid out as Windows maps it (each section at its RVA), for the tests that check the decoder's
-// plans against the real game. Only when BM_GAME_EXE names the exe (Fallout 4 1.11.240's Fallout4.exe): nothing of the
+// plans against the real game. Only when BM_GAME_EXE names the exe (Fallout4.exe or SkyrimSE.exe, as the build is for, in the version the table was read in): nothing of the
 // game is in the repository, and CI has no game, so those tests say they skipped and pass.
 
 #include "trace/Decode.h"

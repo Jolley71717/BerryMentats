@@ -103,6 +103,7 @@ jobs:
         with:
           xmake-version: '3.1.1'
 
+      # The Fallout 4 plugin only: the Skyrim build is not released yet (docs/SKYRIM-TO-TRY.md). Add it here when it is.
       - name: Configure
         shell: pwsh
         run: xmake f -y -m releasedbg -a x64 -p windows
