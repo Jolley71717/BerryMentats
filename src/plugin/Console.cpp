@@ -9,7 +9,10 @@
 
 #include <atomic>
 #include <format>
+#include <mutex>
+#include <string>
 #include <string_view>
+#include <vector>
 
 // wingdi.h defines ERROR, which collides with the CommonLibs' names.
 #undef ERROR
@@ -26,6 +29,8 @@ namespace Plugin::Console
 		constexpr std::size_t WIDTH = 200;  // a console line's characters, at most
 
 		std::atomic<std::uint32_t> mainThread{ 0 };
+		std::mutex                 queueLock;
+		std::vector<std::string>   queued;  // lines run on another thread, put off to the next frame on the main thread
 
 		// The command of a_commands that answers to a_word by its name or its short name, or null.
 		Game::Command* Find(std::span<Game::Command> a_commands, std::string_view a_word)
@@ -49,13 +54,27 @@ namespace Plugin::Console
 
 		void Run(std::string_view a_line)
 		{
-			// Run from the console's queue on the main thread (game/Console.h); anything else (a script's own call) is refused,
-			// since Trace::Command patches the game's code.
+			// Trace::Command patches the game's code, so it runs only on the main thread. A line run on another thread (a
+			// test tool's console line, which Skyrim's job threads can run in the world) waits for the next frame's call
+			// (RunQueued) and prints its reply then.
 			if (GetCurrentThreadId() != mainThread.load()) {
-				Print("error: only from the console, on the game's main thread");
+				std::scoped_lock lock{ queueLock };
+				queued.emplace_back(Text::ArgsOf(a_line));
 				return;
 			}
 			Print(Trace::Command(Text::ArgsOf(a_line)));
+		}
+	}
+
+	void RunQueued()
+	{
+		std::vector<std::string> lines;
+		{
+			std::scoped_lock lock{ queueLock };
+			lines.swap(queued);
+		}
+		for (const auto& line : lines) {
+			Print(Trace::Command(line));
 		}
 	}
 

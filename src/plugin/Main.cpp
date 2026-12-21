@@ -164,6 +164,7 @@ namespace Plugin
 					Game::Info(std::format("EngineTrace: sProbes: {}", Trace::Command("on " + pending)));
 					pending.clear();
 				}
+				Console::RunQueued();
 				Trace::Tick();
 			}
 
