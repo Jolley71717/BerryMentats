@@ -138,6 +138,17 @@ namespace Trace
 			return a_arg.as == Probes::As::kForm ? FormIdAt(value) : Probes::Value(a_arg.as, value);
 		}
 
+		// The same call for the threads piece (Threads.h), which counts each once (not its return), in the ring or not. What
+		// the recorder leaves out (off, not selected, another actor's), it leaves out.
+		void NoteThread(std::size_t a_i, std::uint32_t a_thread, bool a_main, std::uint32_t a_tag, std::uint64_t a_caller, std::uint64_t a_time)
+		{
+			const bool byActor = a_i < COUNT && PROBES[a_i].actor && PROBES[a_i].kind != Kind::kMark;
+			if (recorder.on.load(std::memory_order_relaxed) == 0 || !recorder.Selected(a_i) || (byActor && !recorder.filter.Passes(a_tag))) {
+				return;
+			}
+			Threads::Note(a_i, Frame32(), a_thread, a_main, a_caller, a_time);
+		}
+
 		// What every stub calls (Stub.h), on whatever thread the engine ran the probed code. No lock, no allocation. A wrap's
 		// stub calls it again as the function returns, with Stub::EXIT in a_probe: that row's extra is 1 (0 as it entered).
 		void Record(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8, std::uint64_t a_r9, std::uint64_t a_caller)
@@ -151,12 +162,18 @@ namespace Trace
 			const auto time = Ticks();
 			if (i >= COUNT) {
 				// A picked probe: an entry probe whose tag is rcx's low 32 bits (Picks.h).
+				if (!returned) {
+					NoteThread(i, thread, thread == mainThread.load(std::memory_order_relaxed), 0, a_caller, time);
+				}
 				recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), static_cast<std::uint32_t>(a_rcx), 0, time, a_caller);
 				return;
 			}
 			const auto& probe = PROBES[i];
 			const auto  tag = returned ? 0 : Pick(probe.tag, a_rcx, a_rdx, a_r8, a_r9);
 			const auto  extra = probe.kind == Kind::kWrap ? (returned ? 1u : 0u) : Pick(probe.extra, a_rcx, a_rdx, a_r8, a_r9);
+			if (!returned) {
+				NoteThread(i, thread, thread == mainThread.load(std::memory_order_relaxed), tag, a_caller, time);
+			}
 			recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), tag, extra, time, returned ? 0 : a_caller);
 		}
 
@@ -954,6 +971,9 @@ namespace Trace
 			std::string_view NameOf(std::size_t a_probe) override { return Trace::NameOf(a_probe); }
 			std::string      StateOf(std::size_t a_probe) override { return Trace::StateOf(a_probe); }
 			std::string      WhereOf(std::size_t a_probe) override { return Trace::WhereOf(a_probe); }
+			std::string      StackedOn(std::size_t a_probe) override { return states[a_probe].in ? states[a_probe].stacked : std::string{}; }
+
+			const Decode::Image& GameImage() override { return Trace::GameImage(); }
 
 			std::optional<std::vector<std::size_t>> ProbeList(std::string_view a_text, bool a_pick, std::string& a_error) override
 			{
@@ -990,6 +1010,9 @@ namespace Trace
 
 	void Tick()
 	{
+		if (host) {
+			Threads::Tick(core);  // recording or not: a break may be from just before `off`
+		}
 		if (recorder.on.load(std::memory_order_relaxed) == 0 || !host) {
 			return;
 		}
@@ -1042,7 +1065,10 @@ namespace Trace
 			return;  // a mark this game's table hasn't: COUNT is the first picked probe's number, not this one's
 		}
 		const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
-		recorder.Record(probe, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), a_tag, a_extra, Ticks());
+		const bool main = thread == mainThread.load(std::memory_order_relaxed);
+		const auto time = Ticks();
+		NoteThread(probe, thread, main, a_tag, 0, time);
+		recorder.Record(probe, Frame32(), thread, main, a_tag, a_extra, time);
 	}
 
 	void OnMessage(std::uint32_t a_type, const void* a_data, std::uint32_t a_length)
@@ -1083,6 +1109,7 @@ namespace Trace
 		}
 		if (verb == "clear" && words.size() == 1) {
 			recorder.Clear();
+			Threads::Clear(Ticks());
 			return Status();
 		}
 		if (verb == "list" && words.size() == 1) {

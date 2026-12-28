@@ -108,5 +108,20 @@ namespace Trace
 		}
 
 		std::optional<std::uint32_t> BuiltInOffset(std::uint32_t a_id) { return OffsetOf(a_id); }
+
+		// Offset2ID is sorted by offset.
+		std::optional<std::uint32_t> IdAt(std::uint32_t a_offset)
+		{
+			static const REL::Offset2ID offsets;
+			const auto end = offsets.end();
+			const auto at = std::lower_bound(offsets.begin(), end, std::uint64_t{ a_offset }, [](const auto& a_entry, std::uint64_t a_wanted) { return a_entry.offset < a_wanted; });
+			std::optional<std::uint32_t> lowest;
+			for (auto same = at; same != end && same->offset == a_offset; ++same) {
+				if (same->id <= UINT32_MAX && (!lowest || same->id < *lowest)) {
+					lowest = static_cast<std::uint32_t>(same->id);
+				}
+			}
+			return lowest;
+		}
 	}
 }
