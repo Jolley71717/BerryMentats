@@ -143,6 +143,40 @@ name only). Only the game's own bytes are ever written, with the same thread sto
 when the stub was made must still be there when the patch is written, or it is refused. Nothing in another module's
 memory or trampoline is changed.
 
+### What other DLLs changed
+
+`enginetrace hooks` reads the game's code as it is in memory and counts, by DLL, the places that now lead out of the
+exe. It changes nothing. These are changes, not faults: script extender plugins work by making them, and several DLLs on
+one place is common and often fine. `enginetrace hooks <dll>` lists that DLL's places (`all` everyone's, `memory` those
+whose owner can't be told), the first few in the reply and all of them in the log, or in `<plugin>-hooks.txt` beside it
+when there are more than 40. The form of its lines (made up, not a recording):
+
+```
+hooks places=3 dlls=1 functions=129016 ms=200; SomeMod.dll functions=1 calls=1 slots=1; ...
++C45150 function -> SomeMod.dll+1200
++1A2C55 call in +1A2B40 -> SomeMod.dll+1300
++24F0098 slot 0x3 of the vtable at +24F0080 -> SomeMod.dll+1400
+```
+
+What it finds:
+
+- **Functions** whose first instructions are a jump out of the exe (`E9`, `FF 25`, `mov rax/r11, imm64; jmp`), for every
+  function the exe's .pdata has.
+- **Calls** and jumps inside functions (`E8`, `E9`, and `FF 15`/`FF 25` through a pointer a hook left) that lead to code
+  outside the exe. The function is decoded from its start to know that an instruction is there. Bytes that look like
+  one and can't be shown to be are counted (`not listed, may be data`). An import, or a function pointer the game looked
+  up itself, is read from the exe's data by the game's own instruction, and is no change.
+- **Slots**: a pointer that leads out of the exe in a vtable (known by the type information before it), or in another
+  constant table where most pointers are still the game's. The import tables are left out.
+
+Each is followed through up to three trampolines to the DLL whose code it is. One that leads to generated code, not just
+a jump, ends there and is listed under `memory no module owns`. This plugin's own places are left out and counted. Where
+a probe is stacked on another hook, that hook is listed.
+
+What it can't see: a hook under another DLL's hook (only the last one put in shows), a changed import table, code
+changed without leading elsewhere (a patched number, a skipped jump), and which function a change is in when .pdata has
+no entry for it (a leaf function: counted as not listed). The game stands still while it runs.
+
 ### How a probe runs
 
 An entry, call or slot stub never wraps the engine's function. It saves every volatile register and the flags, calls
@@ -208,6 +242,7 @@ then, on the main thread.
 | `enginetrace ring <probe,...\|all\|default\|none>` | which probes' calls become ring rows (`default`: the table's `ordered` ones). Busy probes (`JobList_Wait`, 39 callers, many a frame; `Actor_Update`; the movement probes) are counted only: named here, they fill the ring in seconds |
 | `enginetrace order <a> <b> [same]` | over the ring: in each frame (with `same`, each frame and actor) where both ran, whether a's first call came before b's: `order a<b groups= held= broke= onlyA= onlyB= firstBroke= dropped= lost= verdict=` |
 | `enginetrace between <span> <probe,...>` | over the ring: the listed probes' rows inside each of the span probe's spans, entered (extra 0) to returned (extra 1), on the thread that ran the span: `between span spans= inside= concurrent= split= open= stale= threads= onMain= firstInside= firstProbe= dropped= lost= verdict=`. The span is a wrap probe (`JobList_MainStep`, on the JobListManager thread) or `f4mp_frame` (on the main thread) |
+| `enginetrace hooks [dll\|memory\|all]` | what of the game's code other DLLs have changed, by DLL; with one named, each place (["What other DLLs changed"](#what-other-dlls-changed)) |
 
 `verdict` is what a plan asserts:
 - `pass`: there was evidence (`groups` or `spans` above 0) and the ring is whole (`dropped=0 lost=0`).

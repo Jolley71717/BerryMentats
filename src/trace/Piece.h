@@ -1,5 +1,6 @@
 #pragma once
 
+#include "trace/Decode.h"
 #include "trace/Modules.h"
 #include "trace/Record.h"
 
@@ -25,6 +26,41 @@ namespace Trace
 		std::string_view rest;
 	};
 
+	// A stretch of the exe's mapped image that can be read, by its section's own flags in the exe's header (a DLL may have
+	// changed the pages' since).
+	struct Section
+	{
+		Decode::Range range;
+		bool          code = false;      // executable
+		bool          constant = false;  // initialized data nobody was meant to write: .rdata and the like
+	};
+
+	struct CodeRange
+	{
+		std::uintptr_t begin = 0;
+		std::uintptr_t end = 0;
+	};
+
+	// A probe that is in: the address patched, and where the hook it is stacked on leads (0: none under it).
+	struct Placed
+	{
+		std::uintptr_t at = 0;
+		std::uintptr_t under = 0;
+	};
+
+	// The game's exe in memory and what is around it, for a piece that reads the game's code (Hooks.h).
+	struct GameMemory
+	{
+		Decode::Image              image;
+		std::vector<Section>       sections;
+		std::vector<Decode::Range> loaderTables;  // the imports', the delayed imports' and the control flow guard's pointers
+		std::vector<CodeRange>     code;          // the process's executable memory outside the exe, sorted
+		Decode::Reader             read;          // any other memory, without faulting
+		CodeRange                  stubs;         // the probes' stubs
+		std::vector<Placed>        placed;
+		std::uintptr_t             self = 0;      // an address in this plugin's DLL
+	};
+
 	class Core
 	{
 	public:
@@ -46,5 +82,8 @@ namespace Trace
 		// A probe list as the commands take it ("all", names, IDs). a_pick: one not probed yet is picked, as `on` does.
 		// Nothing, and a_error a whole reply, when it can't be read.
 		virtual std::optional<std::vector<std::size_t>> ProbeList(std::string_view a_text, bool a_pick, std::string& a_error) = 0;
+
+		// Listed anew at each call (some milliseconds).
+		virtual GameMemory GetGameMemory() { return {}; }
 	};
 }
