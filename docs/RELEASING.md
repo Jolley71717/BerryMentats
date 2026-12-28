@@ -29,8 +29,11 @@ gh run download <run id> -n BerryMentats-0.2.0-rc1-<short sha> -D dist\out
 
 `dist\out` then holds, for each game, the zip, the `.pdb` beside it and a `.sha256` file for the zip and the DLL:
 
-- `BerryMentats-0.2.0.zip` (`F4SE/Plugins/BerryMentats.dll`, `LICENSE`, `EXCEPTIONS`)
-- `BerryMentats-Skyrim-0.2.0.zip` (`SKSE/Plugins/BerryMentats.dll`, `LICENSE`, `EXCEPTIONS`)
+- `BerryMentats-0.2.0.zip`, with `F4SE/Plugins/BerryMentats.dll`
+- `BerryMentats-Skyrim-0.2.0.zip`, with `SKSE/Plugins/BerryMentats.dll`
+
+Each zip also holds `LICENSE`, `EXCEPTIONS`, and the licenses of the decoder built into the DLL, `LICENSE-Zydis` and
+`LICENSE-Zycore` (copied from `lib/zydis`).
 
 Both DLLs have the same name, so go by the zip they came from. The zips carry no ini: the plugin's settings file is
 optional and the player makes it (README).
@@ -60,10 +63,11 @@ gh release create v0.2.0 --title "0.2.0" --notes-file <notes> dist\out\BerryMent
 ## 5. Nexus
 
 Nexus uploads go only through `nexus-upload.yml`, right after the GitHub release, never by hand in the browser (except
-each page's first file, below). One run uploads one game's zip: `game` is `fallout4` (the default) or `skyrim`. It takes
-that game's zip from the GitHub release, checks it holds the DLL in that game's folder, checks that the secret
-`NEXUSMODS_API_KEY` is set and that Nexus accepts it, and uploads the zip as the main file's new version on that game's
-page. The changelog is the game's file in `dist` (the table above) on `main` (or at the tag): one line per entry.
+each page's first file, below). One run uploads one game's zip: `game` is `fallout4` (the default) or `skyrim`. It
+takes that game's zip from the GitHub release, checks it holds the DLL in that game's folder and the license files,
+checks that the secret `NEXUSMODS_API_KEY` is set and that Nexus accepts it, and uploads the zip as the main file's new
+version on that game's page. The changelog is the game's file in `dist` (the table above) on `main` (or at the tag):
+one line per entry.
 
 ```bat
 gh workflow run nexus-upload.yml -f tag=v0.2.0 -f check_only=true

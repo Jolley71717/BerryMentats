@@ -111,5 +111,6 @@ Built with others' code:
 - [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) (`lib/commonlibsse-ng`), in the Skyrim build:
   GPL-3.0-or-later with the same two exceptions. `src/skyrim/game/CommonLibNames.h` is generated from its sources likewise.
 - [Zydis](https://github.com/zyantific/zydis) and [Zycore](https://github.com/zyantific/zycore-c) (`lib/zydis`), MIT:
-  the x64 decoder that checks a function's first instructions before a probe moves them. A binary release carries
-  their license texts (`lib/zydis/LICENSE`, `lib/zydis/dependencies/zycore/LICENSE`).
+  the x64 decoder that checks a function's first instructions before a probe moves them. From 0.2.0 on,
+  each release zip carries their license texts as `LICENSE-Zydis` and `LICENSE-Zycore` (`lib/zydis/LICENSE`,
+  `lib/zydis/dependencies/zycore/LICENSE`).

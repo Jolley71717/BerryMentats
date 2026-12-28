@@ -5,7 +5,8 @@
 #   gh workflow run package.yml -f ref=<commit or tag on main> -f label=rc1
 #
 # The artifact BerryMentats-<version>-<label>-<commit> holds, for Fallout 4, BerryMentats-<version>.zip
-# (F4SE/Plugins/BerryMentats.dll, LICENSE and EXCEPTIONS), the .pdb beside it (not in it), and
+# (F4SE/Plugins/BerryMentats.dll, LICENSE, EXCEPTIONS, and Zydis's and Zycore's own licenses as LICENSE-Zydis and
+# LICENSE-Zycore: both are in the DLL, and the MIT license asks for its text with every copy), the .pdb beside it (not in it), and
 # BerryMentats-<version>.sha256 (the zip's and the DLL's hashes); and for Skyrim Special Edition the same three as
 # BerryMentats-Skyrim-<version>, its DLL in SKSE/Plugins. Download it with
 # `gh run download <run id> -n <artifact> -D <folder>`.
@@ -156,7 +157,9 @@ jobs:
           zip_path, dll, dll_arc = sys.argv[1:4]
           date = (2000, 1, 1, 0, 0, 0)
           with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-              for arc, src in ((dll_arc, dll), ("LICENSE", "LICENSE"), ("EXCEPTIONS", "EXCEPTIONS")):
+              for arc, src in ((dll_arc, dll), ("LICENSE", "LICENSE"), ("EXCEPTIONS", "EXCEPTIONS"),
+                               ("LICENSE-Zydis", "lib/zydis/LICENSE"),
+                               ("LICENSE-Zycore", "lib/zydis/dependencies/zycore/LICENSE")):
                   info = zipfile.ZipInfo(arc, date)
                   info.compress_type = zipfile.ZIP_DEFLATED
                   info.external_attr = 0o644 << 16

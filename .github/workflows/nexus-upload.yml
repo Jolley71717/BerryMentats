@@ -58,7 +58,10 @@ jobs:
             *) echo "::error::$GAME is not a game this mod is built for (fallout4 or skyrim)"; exit 1 ;;
           esac
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$zip"
-          unzip -Z1 "$zip" | grep -qx "$dll" || { echo "::error::$zip has no $dll"; exit 1; }
+          unzip -Z1 "$zip" > names.txt
+          for file in "$dll" LICENSE EXCEPTIONS LICENSE-Zydis LICENSE-Zycore; do
+            grep -qxF "$file" names.txt || { echo "::error::$zip has no $file"; exit 1; }
+          done
           echo "$zip, for the mod's page under nexusmods.com/$domain" >> "$GITHUB_STEP_SUMMARY"
           # The changelog, one line per entry, is dist/NEXUS-X.Y.Z.txt (dist/NEXUS-SKYRIM-X.Y.Z.txt for Skyrim) on main,
           # or at the tag when main doesn't have it.
