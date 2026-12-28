@@ -257,20 +257,20 @@ TEST("EngineTrace: the unwind data describes the stub's save as built, push by p
 	const auto                            code = Trace::Stub::Build(7, 0x1000, 0x2000, moved, 0x3000);
 	REQUIRE(code);
 	const auto bytes = code->View();
-	// The save, from saveBegin: pushfq, push rax, rcx, rdx, r8..r11, sub rsp,0x88; the unwind codes end where each does.
-	constexpr std::array<std::uint8_t, 19> save{ 0x9C, 0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53, 0x48, 0x81, 0xEC, 0x88, 0x00, 0x00, 0x00 };
+	// The save, from saveBegin: pushfq, push rax, rcx, rdx, r8..r11, sub rsp,0x98; the unwind codes end where each does.
+	constexpr std::array<std::uint8_t, 19> save{ 0x9C, 0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00 };
 	CHECK(code->saveBegin == 21);
 	CHECK(std::ranges::equal(bytes.subspan(code->saveBegin, save.size()), save));
 	const auto& u = Trace::Stub::SAVE_UNWIND;
 	CHECK(u[0] == 1 && u[1] == save.size() && u[2] == 10 && u[3] == 0);
 	constexpr std::array<std::uint8_t, 8> ends{ 12, 10, 8, 6, 4, 3, 2, 1 };  // each push's end, latest first
-	CHECK(u[4] == 19 && u[5] == 0x01 && u[6] == 0x88 / 8 && u[7] == 0);
+	CHECK(u[4] == 19 && u[5] == 0x01 && u[6] == 0x98 / 8 && u[7] == 0);
 	for (std::size_t i = 0; i < ends.size(); ++i) {
 		CHECK(u[8 + 2 * i] == ends[i]);
 		CHECK(u[9 + 2 * i] == 0x02);
 	}
-	// The range ends before rsp moves back: at `add rsp, 0x88`.
-	CHECK(std::ranges::equal(bytes.subspan(code->saveEnd, 7), std::array<std::uint8_t, 7>{ 0x48, 0x81, 0xC4, 0x88, 0x00, 0x00, 0x00 }));
+	// The range ends before rsp moves back: at `add rsp, 0x98`.
+	CHECK(std::ranges::equal(bytes.subspan(code->saveEnd, 7), std::array<std::uint8_t, 7>{ 0x48, 0x81, 0xC4, 0x98, 0x00, 0x00, 0x00 }));
 	CHECK(code->wrapBegin == code->wrapEnd);
 
 	const auto wrap = Trace::Stub::Build(7, 0x1000, 0x2000, moved, 0x3000, {}, true);
@@ -278,9 +278,9 @@ TEST("EngineTrace: the unwind data describes the stub's save as built, push by p
 	REQUIRE(wrap->size <= Trace::Stub::SIZE);
 	const auto w = wrap->View();
 	CHECK(wrap->wrapEnd > wrap->wrapBegin);
-	CHECK(std::ranges::equal(w.subspan(wrap->wrapBegin, 4), std::array<std::uint8_t, 4>{ 0x48, 0x83, 0xEC, 0x48 }));
-	CHECK(Trace::Stub::WRAP_UNWIND[1] == 4 && Trace::Stub::WRAP_UNWIND[4] == 4 && Trace::Stub::WRAP_UNWIND[5] == (2 | (((0x48 - 8) / 8) << 4)));
-	CHECK(std::ranges::equal(w.subspan(wrap->wrapEnd - 5, 5), std::array<std::uint8_t, 5>{ 0x48, 0x83, 0xC4, 0x48, 0xC3 }));  // add rsp, 0x48; ret
+	CHECK(std::ranges::equal(w.subspan(wrap->wrapBegin, 4), std::array<std::uint8_t, 4>{ 0x48, 0x83, 0xEC, 0x58 }));
+	CHECK(Trace::Stub::WRAP_UNWIND[1] == 4 && Trace::Stub::WRAP_UNWIND[4] == 4 && Trace::Stub::WRAP_UNWIND[5] == (2 | (((0x58 - 8) / 8) << 4)));
+	CHECK(std::ranges::equal(w.subspan(wrap->wrapEnd - 5, 5), std::array<std::uint8_t, 5>{ 0x48, 0x83, 0xC4, 0x58, 0xC3 }));  // add rsp, 0x58; ret
 	std::uint64_t next = 0;
 	std::memcpy(&next, w.data() + wrap->wrapEnd, 8);
 	CHECK(next == 0x3000);
@@ -327,6 +327,7 @@ namespace
 		std::uint64_t              rcx = 0, rdx = 0, r8 = 0, r9 = 0;
 		int                        calls = 0;
 		std::vector<std::uint32_t> probes;
+		std::vector<std::uint64_t> callers;                   // the return address each call came with
 		std::uintptr_t             stubFrom = 0, stubTo = 0;  // where the stub is, for the stack walk
 		bool                       walked = false;            // the walk went from the stub on to this test's code
 	};
@@ -366,8 +367,16 @@ namespace
 		}
 	}
 
+	// Whether a_address is this executable's code.
+	bool InThisProgram(std::uint64_t a_address)
+	{
+		HMODULE of = nullptr;
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(a_address), &of);
+		return of != nullptr && of == GetModuleHandleW(nullptr);
+	}
+
 	// What a stub calls. It uses floats and the volatile registers on purpose: the stub must put back what it touches.
-	void TestRecord(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8, std::uint64_t a_r9)
+	void TestRecord(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8, std::uint64_t a_r9, std::uint64_t a_caller)
 	{
 		volatile double clobber = std::sqrt(static_cast<double>(a_rcx % 1000) + 2.5) * 3.25;
 		volatile float  more = static_cast<float>(clobber) / 7.0f;
@@ -377,6 +386,7 @@ namespace
 		seen.rdx = a_rdx;
 		seen.r8 = a_r8;
 		seen.r9 = a_r9;
+		seen.callers.push_back(a_caller);
 		++seen.calls;
 		seen.probes.push_back(a_probe);
 		if (seen.stubFrom != 0) {
@@ -457,6 +467,8 @@ TEST("EngineTrace: an entry probe's stub, run: the function gets its five argume
 	CHECK(seen.r8 == 300);
 	CHECK(seen.r9 == 4000);
 	CHECK(seen.walked);  // a stack walk inside the recorder steps over the stub to this test
+	REQUIRE(seen.callers.size() == 1);
+	CHECK(InThisProgram(seen.callers[0]));  // called from here: the return address the test's own call pushed
 
 	// Off: the same answer, and nothing recorded.
 	on = 0;
@@ -509,6 +521,8 @@ TEST("EngineTrace: a wrap probe's stub, run: the function gets its arguments and
 	CHECK(seen.probes[0] == 5);
 	CHECK(seen.probes[1] == (5 | Trace::Stub::EXIT));
 	CHECK(seen.rcx == 0 && seen.rdx == 0 && seen.r8 == 0 && seen.r9 == 0);  // the exit passes no arguments
+	CHECK(InThisProgram(seen.callers[0]));
+	CHECK(seen.callers[1] == 0);  // nor a caller
 	CHECK(seen.walked);    // walked from the exit's call, through the wrap's frame, to this test
 
 	seen = {};
@@ -769,8 +783,9 @@ TEST("EngineTrace: the dump's lines and rows read as a rig plan's regexes expect
 	s.moreThreads = true;
 	CHECK(Trace::Line("X", "on", s, 0).find("threads=2+ ") != std::string::npos);
 	const Trace::Row row{ .seq = 5, .frame = 77, .thread = 1234, .tag = 0xFF000801, .extra = 3, .probe = Index(Samples::PLAIN), .main = true };
-	CHECK(Trace::CsvRow(row) == std::format("5,77,{},1234,1,FF000801,3", Samples::PLAIN));
-	CHECK(Trace::CSV_HEADER == "seq,frame,probe,thread,main,tag,extra");
+	CHECK(Trace::CsvRow(row) == std::format("5,77,{},1234,1,FF000801,3,0,", Samples::PLAIN));
+	CHECK(Trace::CsvRow(row, "X", 1500, "SomeMod.dll+1A2B") == "5,77,X,1234,1,FF000801,3,1500,SomeMod.dll+1A2B");
+	CHECK(Trace::CSV_HEADER == "seq,frame,probe,thread,main,tag,extra,us,caller");
 }
 
 TEST("EngineTrace: probe lists and form IDs as the command takes them")

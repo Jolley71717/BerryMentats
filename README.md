@@ -60,7 +60,7 @@ by itself: probes go in only when asked.
 - **The log**: F4SE's log folder, `Documents\My Games\Fallout4\F4SE`, a `.log` named as the plugin. While recording, a
   line every 10 seconds gives each probe's calls; `enginetrace dump` writes one line per probe, such as
   `EngineTrace: Actor_Reset3D on calls=12 main=10 other=2 threads=2 frames=4501-4620 filtered=0 ring=12`, and the
-  ordered record's rows to a `.csv` beside the log (`seq,frame,probe,thread,main,tag,extra`). When the game takes
+  ordered record's rows to a `.csv` beside the log (`seq,frame,probe,thread,main,tag,extra,us,caller`). When the game takes
   an exception a crash ends with, the plugin writes a line saying where and when, as the exception is raised.
 
 Other plugins can mark points in their own code in the same record with an F4SE message (F4Multiplayer's frame and its

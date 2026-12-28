@@ -1,14 +1,22 @@
 #include "trace/Trace.h"
 
 #include "game/CommonLibNames.h"
+#include "trace/Callers.h"
 #include "trace/Decode.h"
+#include "trace/FormNames.h"
 #include "trace/Game.h"
+#include "trace/Hooks.h"
 #include "trace/Picks.h"
+#include "trace/Piece.h"
 #include "trace/Probes.h"
 #include "trace/Record.h"
+#include "trace/Report.h"
 #include "trace/Stub.h"
+#include "trace/Threads.h"
+#include "trace/Timing.h"
 
 #include <Windows.h>
+#include <Psapi.h>
 #include <winternl.h>
 
 #include <algorithm>
@@ -31,11 +39,12 @@ namespace Trace
 		using Probes::Kind;
 		using Probes::PROBES;
 
-		constexpr std::size_t MEMORY = 64 * 1024;  // the stubs' memory: one allocation granule, room for 255 stubs
+		constexpr std::size_t MEMORY = 128 * 1024;  // the stubs' memory: two allocation granules, a stub for every probe there can be
 		// Its first bytes: the unwind data every stub's RUNTIME_FUNCTIONs point at (Stub::SAVE_UNWIND, Stub::WRAP_UNWIND).
 		constexpr std::size_t SAVE_UNWIND_AT = 0;
 		constexpr std::size_t WRAP_UNWIND_AT = 32;
 		constexpr std::size_t HEADER = 64;
+		static_assert(HEADER + CAPACITY * Stub::SIZE <= MEMORY);
 		static_assert(Stub::SAVE_UNWIND.size() <= WRAP_UNWIND_AT && WRAP_UNWIND_AT + Stub::WRAP_UNWIND.size() <= HEADER);
 		constexpr auto        STATUS_EVERY = std::chrono::seconds(10);
 		constexpr int         PATCH_TRIES = 50;   // a thread caught inside a prologue moves on within a millisecond or two
@@ -87,6 +96,13 @@ namespace Trace
 			return at ? *at : 0;
 		}
 
+		std::uint64_t Ticks()
+		{
+			LARGE_INTEGER now{};
+			QueryPerformanceCounter(&now);
+			return static_cast<std::uint64_t>(now.QuadPart);
+		}
+
 		// A TESForm*'s form ID, 0 for null. Under __try: a stale pointer in an argument register faults here and stops here.
 		std::uint32_t FormIdAt(std::uint64_t a_form)
 		{
@@ -124,7 +140,7 @@ namespace Trace
 
 		// What every stub calls (Stub.h), on whatever thread the engine ran the probed code. No lock, no allocation. A wrap's
 		// stub calls it again as the function returns, with Stub::EXIT in a_probe: that row's extra is 1 (0 as it entered).
-		void Record(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8, std::uint64_t a_r9)
+		void Record(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8, std::uint64_t a_r9, std::uint64_t a_caller)
 		{
 			const bool returned = (a_probe & Stub::EXIT) != 0;
 			const auto i = a_probe & ~Stub::EXIT;
@@ -132,15 +148,16 @@ namespace Trace
 				return;
 			}
 			const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
+			const auto time = Ticks();
 			if (i >= COUNT) {
 				// A picked probe: an entry probe whose tag is rcx's low 32 bits (Picks.h).
-				recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), static_cast<std::uint32_t>(a_rcx), 0);
+				recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), static_cast<std::uint32_t>(a_rcx), 0, time, a_caller);
 				return;
 			}
 			const auto& probe = PROBES[i];
 			const auto  tag = returned ? 0 : Pick(probe.tag, a_rcx, a_rdx, a_r8, a_r9);
 			const auto  extra = probe.kind == Kind::kWrap ? (returned ? 1u : 0u) : Pick(probe.extra, a_rcx, a_rdx, a_r8, a_r9);
-			recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), tag, extra);
+			recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), tag, extra, time, returned ? 0 : a_caller);
 		}
 
 		std::uintptr_t ImageBase()
@@ -188,6 +205,36 @@ namespace Trace
 				return {};
 			}
 			return std::filesystem::path{ std::wstring_view{ buffer.data(), length } }.filename().string();
+		}
+
+		// The modules loaded now. Two maps: the one readers have stays whole while the other is filled, and is reused only at
+		// the refresh after. A crash on another thread can read one being refilled only if two refreshes ran meanwhile.
+		std::array<ModuleMap, 2>      moduleMaps;
+		std::atomic<const ModuleMap*> modules{ &moduleMaps[0] };
+		std::size_t                   modulesSeen = 0;  // how many the process had when last listed
+
+		void ListModules()
+		{
+			std::vector<HMODULE> loaded(1024);
+			DWORD                needed = 0;
+			if (!K32EnumProcessModules(GetCurrentProcess(), loaded.data(), static_cast<DWORD>(loaded.size() * sizeof(HMODULE)), &needed)) {
+				return;
+			}
+			loaded.resize((std::min)(loaded.size(), needed / sizeof(HMODULE)));
+			if (loaded.size() == modulesSeen) {
+				return;
+			}
+			auto& next = modules.load(std::memory_order_relaxed) == &moduleMaps[0] ? moduleMaps[1] : moduleMaps[0];
+			next.Clear();
+			for (const auto module : loaded) {
+				MODULEINFO info{};
+				if (K32GetModuleInformation(GetCurrentProcess(), module, &info, sizeof(info))) {
+					const auto base = reinterpret_cast<std::uintptr_t>(info.lpBaseOfDll);
+					next.Add(base, info.SizeOfImage, ModuleName(base), module == GetModuleHandleW(nullptr));
+				}
+			}
+			modulesSeen = loaded.size();
+			modules.store(&next, std::memory_order_release);
 		}
 
 		// Whose hook a jump or a call or a slot of the game's goes to: the module its code is in, after a trampoline or two.
@@ -708,6 +755,16 @@ namespace Trace
 				ring ? ring->Dropped() : 0, ring ? ring->Lost() : 0, Frame32());
 		}
 
+		double TicksPerMicrosecond()
+		{
+			static const double ticks = [] {
+				LARGE_INTEGER perSecond{};
+				QueryPerformanceFrequency(&perSecond);
+				return static_cast<double>(perSecond.QuadPart) / 1e6;
+			}();
+			return ticks;
+		}
+
 		std::string Dump()
 		{
 			const auto rows = recorder.Rows();
@@ -719,8 +776,16 @@ namespace Trace
 			std::vector<std::string> lines;
 			lines.reserve(rows.size() + 1);
 			lines.emplace_back(CSV_HEADER);
+			ListModules();
+			const auto& map = *modules.load();
+			std::uint64_t start = 0;  // the earliest time: rows are in the order they were claimed, not quite the clock's
 			for (const auto& row : rows) {
-				lines.push_back(CsvRow(row, NameOf(row.probe)));
+				start = row.time != 0 && (start == 0 || row.time < start) ? row.time : start;
+			}
+			const auto perMicrosecond = TicksPerMicrosecond();
+			for (const auto& row : rows) {
+				const auto us = row.time == 0 ? 0 : static_cast<std::uint64_t>(static_cast<double>(row.time - start) / perMicrosecond);
+				lines.push_back(CsvRow(row, NameOf(row.probe), us, map.Describe(row.caller)));
 			}
 			const auto csvName = std::format("{}.csv", RECEIVER);  // beside the log, named as it is
 			const bool written = host->WriteRows(csvName, lines);
@@ -729,13 +794,6 @@ namespace Trace
 			return written ? std::format("dumped {} probes, {} ring rows -> {}", Probed(), rows.size(), csvName)
 			               : std::format("dumped {} probes; the ring's {} rows not written ({} could not be opened)", Probed(), rows.size(), csvName);
 		}
-
-		// The words of a command, and where each begins (a probe list is the rest of the line: `on a, b` and `on a,b` alike).
-		struct Word
-		{
-			std::string_view text;
-			std::string_view rest;  // this word and all after it
-		};
 
 		std::vector<Word> Words(std::string_view a_args)
 		{
@@ -878,9 +936,50 @@ namespace Trace
 			return out;
 		}
 
+		// What the pieces see of all this (Piece.h).
+		class CoreForPieces final : public Core
+		{
+		public:
+			Host&            GetHost() override { return *host; }
+			Recorder&        GetRecorder() override { return recorder; }
+			const ModuleMap& Modules() override
+			{
+				ListModules();
+				return *modules.load();
+			}
+			std::uint32_t    Frame() override { return Frame32(); }
+			std::uint32_t    MainThread() override { return mainThread.load(); }
+			double           TicksPerMicrosecond() override { return Trace::TicksPerMicrosecond(); }
+			std::size_t      Probed() override { return Trace::Probed(); }
+			std::string_view NameOf(std::size_t a_probe) override { return Trace::NameOf(a_probe); }
+			std::string      StateOf(std::size_t a_probe) override { return Trace::StateOf(a_probe); }
+			std::string      WhereOf(std::size_t a_probe) override { return Trace::WhereOf(a_probe); }
+
+			std::optional<std::vector<std::size_t>> ProbeList(std::string_view a_text, bool a_pick, std::string& a_error) override
+			{
+				return Trace::ProbeList(a_text, a_pick, a_error);
+			}
+		};
+		CoreForPieces core;
+
+		// The pieces' command words, each a file of its own (docs/PIECES.md).
+		struct Piece
+		{
+			std::string_view verb;
+			std::string (*run)(Core&, std::span<const Word>);
+		};
+		constexpr std::array PIECES{
+			Piece{ "time", Timing::Command },
+			Piece{ "threads", Threads::Command },
+			Piece{ "callers", Callers::Command },
+			Piece{ "names", FormNames::Command },
+			Piece{ "hooks", Hooks::Command },
+			Piece{ "report", Report::Command },
+		};
+
 		constexpr std::string_view USAGE =
 			"error: usage: enginetrace [status] | on [probe, ID or name,...|all] | off | dump | clear | list | only <formid>|players|all | ring <probe,...|all|default|none> | "
-			"order <a> <b> [same] | between <span> <probe,...>";
+			"order <a> <b> [same] | between <span> <probe,...> | time | threads | callers | names | hooks | report";
 	}
 
 	void Init(Host& a_host, std::uint32_t a_mainThread)
@@ -943,7 +1042,7 @@ namespace Trace
 			return;  // a mark this game's table hasn't: COUNT is the first picked probe's number, not this one's
 		}
 		const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
-		recorder.Record(probe, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), a_tag, a_extra);
+		recorder.Record(probe, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), a_tag, a_extra, Ticks());
 	}
 
 	void OnMessage(std::uint32_t a_type, const void* a_data, std::uint32_t a_length)
@@ -961,6 +1060,11 @@ namespace Trace
 		const auto words = Words(a_args);
 		const auto verb = words.empty() ? std::string_view{ "status" } : words[0].text;
 		const auto rest = [&](std::size_t a_from) { return words.size() > a_from ? words[a_from].rest : std::string_view{}; };
+		for (const auto& piece : PIECES) {
+			if (verb == piece.verb) {
+				return piece.run(core, words);
+			}
+		}
 		if (verb == "status" && words.size() <= 1) {
 			return Status();
 		}

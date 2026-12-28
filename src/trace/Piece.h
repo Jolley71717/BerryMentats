@@ -1,0 +1,50 @@
+#pragma once
+
+#include "trace/Modules.h"
+#include "trace/Record.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// What Trace.cpp hands a piece (docs/PIECES.md): a part of the trace with a file and a command word of its own. A piece
+// reads the recorder through this and never reaches into Trace.cpp. Main thread only, but for what a piece says is called
+// from Record.
+namespace Trace
+{
+	class Host;
+
+	// One word of a command, and the line from it on (a probe list may have spaces in it).
+	struct Word
+	{
+		std::string_view text;
+		std::string_view rest;
+	};
+
+	class Core
+	{
+	public:
+		virtual ~Core() = default;
+
+		virtual Host&            GetHost() = 0;
+		virtual Recorder&        GetRecorder() = 0;
+		virtual const ModuleMap& Modules() = 0;      // listed again when a DLL has been loaded since
+		virtual std::uint32_t    Frame() = 0;        // the game's drawn frames so far
+		virtual std::uint32_t    MainThread() = 0;
+		virtual double           TicksPerMicrosecond() = 0;  // of Row::time
+
+		// The probes: the built-in table's, then the picked ones, numbered 0 up to Probed().
+		virtual std::size_t      Probed() = 0;
+		virtual std::string_view NameOf(std::size_t a_probe) = 0;
+		virtual std::string      StateOf(std::size_t a_probe) = 0;  // on, idle, off, refused
+		virtual std::string      WhereOf(std::size_t a_probe) = 0;  // "id=N +RVA", or "mark"
+
+		// A probe list as the commands take it ("all", names, IDs). a_pick: one not probed yet is picked, as `on` does.
+		// Nothing, and a_error a whole reply, when it can't be read.
+		virtual std::optional<std::vector<std::size_t>> ProbeList(std::string_view a_text, bool a_pick, std::string& a_error) = 0;
+	};
+}

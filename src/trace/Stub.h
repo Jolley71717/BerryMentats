@@ -17,19 +17,20 @@
 //
 //   push rax; mov rax, &on; cmp byte [rax], 0; pop rax; je skip     recording off: one load and on to the function
 //   pushfq; push rax, rcx, rdx, r8, r9, r10, r11                     every volatile register, and the flags
-//   sub rsp, 0x88; movups [rsp+0x28..0x78], xmm0..xmm5               the float arguments (and xmm4, xmm5: vectorcall's)
-//   mov [rsp+0x20], r9; mov r9, r8; mov r8, rdx; mov rdx, rcx; mov ecx, probe    Record(probe, rcx, rdx, r8, r9)
-//   mov rax, Record; call rax                                         with rsp 16-aligned, 32 bytes of shadow space and r9 above them
-//   movups xmm0..xmm5, [...]; add rsp, 0x88; pop ...; popfq
+//   sub rsp, 0x98; movups [rsp+0x30..0x80], xmm0..xmm5               the float arguments (and xmm4, xmm5: vectorcall's)
+//   mov rax, [rsp+0xD8]; mov [rsp+0x28], rax                         the return address: who called
+//   mov [rsp+0x20], r9; mov r9, r8; mov r8, rdx; mov rdx, rcx; mov ecx, probe    Record(probe, rcx, rdx, r8, r9, caller)
+//   mov rax, Record; call rax                                         with rsp 16-aligned, 32 bytes of shadow space, and r9 and the caller above them
+//   movups xmm0..xmm5, [...]; add rsp, 0x98; pop ...; popfq
 // skip:
 //   <the function's first instructions, moved here>                   entry probes only
 //   jmp qword [rip+0]; dq <next>                                      the rest of the function, or the call's or slot's target
 //
 // At entry rsp is 8 past a 16-byte boundary (the call pushed the return address); pushfq and seven pushes keep it so,
-// and 0x88 more puts it on the boundary for the call, as the ABI wants.
+// and 0x98 more puts it on the boundary for the call, as the ABI wants.
 namespace Trace::Stub
 {
-	inline constexpr std::size_t SIZE = 256;  // each stub's room in the trace's memory (a wrap's is about 230 bytes)
+	inline constexpr std::size_t SIZE = 384;  // each stub's room in the trace's memory (a wrap's is about 250 bytes)
 	inline constexpr std::size_t JUMP_SIZE = 5;  // the E9/E8 rel32 written at the probed place
 	inline constexpr std::size_t MAX_MOVED = 24;  // four bytes short of the jump, then one instruction of up to 15 (Decode::MAX_MOVED)
 
@@ -139,16 +140,16 @@ namespace Trace::Stub
 	inline constexpr std::uint32_t EXIT = 0x80000000;
 
 	// The stub for probe a_probe: a_on is the recording byte's address, a_record the recorder's (void(uint32, uint64,
-	// uint64, uint64, uint64)), a_moved the function's first whole instructions (none for a call or a slot), a_next where it goes
+	// uint64, uint64, uint64, uint64)), a_moved the function's first whole instructions (none for a call or a slot), a_next where it goes
 	// on. With a_wrap the stub calls a_next instead of jumping there, and records again as it returns (see Wrap below).
 	// Nothing when it doesn't fit its room, a_moved is too long, or a rip-relative read can't reach its target from the stub.
 	//
 	// A wrap, after the moved instructions:
-	//   sub rsp, 0x48; call qword [next]                 a frame of its own: 0x20 shadow, Record's fifth argument at 0x20, xmm0 at 0x28, rax at 0x38
-	//   mov [rsp+0x38], rax; mov rax, &on; cmp byte [rax], 0; je out
-	//   movups [rsp+0x28], xmm0; Record(probe | EXIT, 0, 0, 0, 0); movups xmm0, [rsp+0x28]
+	//   sub rsp, 0x58; call qword [next]                 a frame of its own: 0x20 shadow, Record's fifth and sixth arguments at 0x20 and 0x28, xmm0 at 0x30, rax at 0x40
+	//   mov [rsp+0x40], rax; mov rax, &on; cmp byte [rax], 0; je out
+	//   movups [rsp+0x30], xmm0; Record(probe | EXIT, 0, 0, 0, 0, 0); movups xmm0, [rsp+0x30]
 	// out:
-	//   mov rax, [rsp+0x38]; add rsp, 0x48; ret          the function's value (rax or xmm0) back to its caller
+	//   mov rax, [rsp+0x40]; add rsp, 0x58; ret          the function's value (rax or xmm0) back to its caller
 	//   dq next
 	// Only for a function that takes no stack arguments, and moved instructions that neither move rsp nor address memory
 	// by it (the rest of the function runs in the stub's frame, not the one they saw) (Probes::Wrap).
@@ -179,10 +180,17 @@ namespace Trace::Stub
 		w.Put({ 0x9C });                                     // pushfq
 		w.Put({ 0x50, 0x51, 0x52 });                         // push rax, rcx, rdx
 		w.Put({ 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53 });  // push r8, r9, r10, r11
-		w.Put({ 0x48, 0x81, 0xEC, 0x88, 0x00, 0x00, 0x00 });  // sub rsp, 0x88
-		for (std::uint8_t x = 0; x < 6; ++x) {                // movups [rsp+0x28+16x], xmmx: above the shadow space and r9
-			w.Put({ 0x0F, 0x11, static_cast<std::uint8_t>(0x44 | (x << 3)), 0x24, static_cast<std::uint8_t>(0x28 + 0x10 * x) });
-		}
+		w.Put({ 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00 });  // sub rsp, 0x98
+		// movups to (0x11) or from (0x10) [rsp+0x30+16x], xmmx: above the shadow space and the two stack arguments
+		const auto floats = [&w](std::uint8_t a_opcode) {
+			for (std::uint8_t x = 0; x < 6; ++x) {
+				w.Put({ 0x0F, a_opcode, static_cast<std::uint8_t>(0x84 | (x << 3)), 0x24 });  // [rsp+disp32]: xmm5's 0x80 is past a disp8
+				w.U32(0x30u + 0x10u * x);
+			}
+		};
+		floats(0x11);
+		w.Put({ 0x48, 0x8B, 0x84, 0x24, 0xD8, 0x00, 0x00, 0x00 });  // mov rax, [rsp+0xD8]: past the 0x98 and the eight pushes, the return address
+		w.Put({ 0x48, 0x89, 0x44, 0x24, 0x28 });  // mov [rsp+0x28], rax: Record's sixth argument
 		w.Put({ 0x4C, 0x89, 0x4C, 0x24, 0x20 });  // mov [rsp+0x20], r9: Record's fifth argument
 		w.Put({ 0x4D, 0x89, 0xC1 });  // mov r9, r8
 		w.Put({ 0x49, 0x89, 0xD0 });  // mov r8, rdx
@@ -192,11 +200,9 @@ namespace Trace::Stub
 		w.Put({ 0x48, 0xB8 });  // mov rax, imm64
 		w.U64(a_record);
 		w.Put({ 0xFF, 0xD0 });                         // call rax
-		for (std::uint8_t x = 0; x < 6; ++x) {         // movups xmmx, [rsp+0x28+16x]
-			w.Put({ 0x0F, 0x10, static_cast<std::uint8_t>(0x44 | (x << 3)), 0x24, static_cast<std::uint8_t>(0x28 + 0x10 * x) });
-		}
+		floats(0x10);
 		w.code.saveEnd = static_cast<std::uint16_t>(w.Size());  // rsp still where the save left it: the unwind data's range ends here
-		w.Put({ 0x48, 0x81, 0xC4, 0x88, 0x00, 0x00, 0x00 });  // add rsp, 0x88
+		w.Put({ 0x48, 0x81, 0xC4, 0x98, 0x00, 0x00, 0x00 });  // add rsp, 0x98
 		w.Put({ 0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58 });  // pop r11, r10, r9, r8
 		w.Put({ 0x5A, 0x59, 0x58 });                         // pop rdx, rcx, rax
 		w.Put({ 0x9D });                                     // popfq
@@ -226,12 +232,12 @@ namespace Trace::Stub
 			w.U64(a_next);
 		} else {
 			w.code.wrapBegin = static_cast<std::uint16_t>(w.Size());
-			w.Put({ 0x48, 0x83, 0xEC, 0x48 });  // sub rsp, 0x48
+			w.Put({ 0x48, 0x83, 0xEC, 0x58 });  // sub rsp, 0x58
 			w.Put({ 0xFF, 0x15 });              // call qword ptr [rip+disp32]: next, kept after the ret (no register touched)
 			const auto nextRel = w.Size();
 			w.U32(0);
 			const auto afterCall = w.Size();
-			w.Put({ 0x48, 0x89, 0x44, 0x24, 0x38 });  // mov [rsp+0x38], rax
+			w.Put({ 0x48, 0x89, 0x44, 0x24, 0x40 });  // mov [rsp+0x40], rax
 			w.Put({ 0x48, 0xB8 });                    // mov rax, imm64
 			w.U64(a_on);
 			w.Put({ 0x80, 0x38, 0x00 });  // cmp byte ptr [rax], 0
@@ -239,20 +245,21 @@ namespace Trace::Stub
 			const auto outRel = w.Size();
 			w.U32(0);
 			const auto afterOut = w.Size();
-			w.Put({ 0x0F, 0x11, 0x44, 0x24, 0x28 });  // movups [rsp+0x28], xmm0
+			w.Put({ 0x0F, 0x11, 0x44, 0x24, 0x30 });  // movups [rsp+0x30], xmm0
 			w.Put({ 0xB9 });                          // mov ecx, imm32
 			w.U32(a_probe | EXIT);
 			w.Put({ 0x31, 0xD2 });        // xor edx, edx
 			w.Put({ 0x48, 0x89, 0x54, 0x24, 0x20 });  // mov [rsp+0x20], rdx
+			w.Put({ 0x48, 0x89, 0x54, 0x24, 0x28 });  // mov [rsp+0x28], rdx
 			w.Put({ 0x45, 0x31, 0xC0 });  // xor r8d, r8d
 			w.Put({ 0x45, 0x31, 0xC9 });  // xor r9d, r9d
 			w.Put({ 0x48, 0xB8 });        // mov rax, imm64
 			w.U64(a_record);
 			w.Put({ 0xFF, 0xD0 });                    // call rax
-			w.Put({ 0x0F, 0x10, 0x44, 0x24, 0x28 });  // movups xmm0, [rsp+0x28]
+			w.Put({ 0x0F, 0x10, 0x44, 0x24, 0x30 });  // movups xmm0, [rsp+0x30]
 			w.Patch32(outRel, static_cast<std::uint32_t>(w.Size() - afterOut));
-			w.Put({ 0x48, 0x8B, 0x44, 0x24, 0x38 });  // mov rax, [rsp+0x38]
-			w.Put({ 0x48, 0x83, 0xC4, 0x48 });        // add rsp, 0x48
+			w.Put({ 0x48, 0x8B, 0x44, 0x24, 0x40 });  // mov rax, [rsp+0x40]
+			w.Put({ 0x48, 0x83, 0xC4, 0x58 });        // add rsp, 0x58
 			w.Put({ 0xC3 });                          // ret
 			w.code.wrapEnd = static_cast<std::uint16_t>(w.Size());
 			w.Patch32(nextRel, static_cast<std::uint32_t>(w.Size() - afterCall));
@@ -268,15 +275,15 @@ namespace Trace::Stub
 	// so a stack walk taken inside Record (a crash report, a profiler, the exception dispatch) steps over the stub to the
 	// engine's caller. Outside them (the off check's push and pop, the restore, the moved instructions) a stub is taken for
 	// a leaf: right, but for the few instructions where it has pushed. Each code is UWOP_ALLOC_SMALL (op 2) or, for
-	// 0x88, UWOP_ALLOC_LARGE (op 1) with the size / 8 in the next slot; the volatile registers saved need no restoring.
+	// 0x98, UWOP_ALLOC_LARGE (op 1) with the size / 8 in the next slot; the volatile registers saved need no restoring.
 	//   UNWIND_INFO: version 1, no flags; prolog size; count of codes; no frame register; codes, latest first.
 	inline constexpr std::array<std::uint8_t, 24> SAVE_UNWIND{
-		0x01, 19, 10, 0x00,  // the prolog: pushfq (1), seven pushes (2, 3, 4, 6, 8, 10, 12), sub rsp, 0x88 (19)
-		19, 0x01, 0x11, 0x00,  // 19: alloc 0x88 (17 * 8)
+		0x01, 19, 10, 0x00,  // the prolog: pushfq (1), seven pushes (2, 3, 4, 6, 8, 10, 12), sub rsp, 0x98 (19)
+		19, 0x01, 0x13, 0x00,  // 19: alloc 0x98 (19 * 8)
 		12, 0x02, 10, 0x02, 8, 0x02, 6, 0x02, 4, 0x02, 3, 0x02, 2, 0x02, 1, 0x02,  // each push: alloc 8
 	};
 	inline constexpr std::array<std::uint8_t, 8> WRAP_UNWIND{
-		0x01, 4, 1, 0x00,  // the prolog: sub rsp, 0x48 (4 bytes)
-		4, 0x82, 0x00, 0x00,  // 4: alloc 0x48 ((8 + 1) * 8); a slot of padding
+		0x01, 4, 1, 0x00,  // the prolog: sub rsp, 0x58 (4 bytes)
+		4, 0xA2, 0x00, 0x00,  // 4: alloc 0x58 ((10 + 1) * 8); a slot of padding
 	};
 }

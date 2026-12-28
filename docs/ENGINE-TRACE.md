@@ -155,7 +155,7 @@ the stub's place. A wrap's stub then calls the rest with a frame of its own (32 
 keeps rax and xmm0 across its second record, and returns them.
 
 Off, a stub reads one byte (`recording`) and goes straight on. The recorder takes no lock and allocates nothing: its
-counters are relaxed atomics, and the ring is a fixed array of 262,144 rows (8 MB, made at the first `on`). A writer
+counters are relaxed atomics, and the ring is a fixed array of 262,144 rows (12 MB, made at the first `on`). A writer
 claims its slot by compare-exchange, only from an older row, and writes its fields under that claim. A writer that
 finds the slot already claimed, or holding a newer row (it was preempted while the ring went round), gives its row up
 and counts it as `lost`, so no row is ever made of two calls. `clear` starts a new generation, so a write still in
@@ -175,7 +175,7 @@ flight from before it can't land in the cleared ring.
   since, a live one that couldn't be stopped, or one stopped inside the instructions being moved means everything is
   resumed and tried again, up to 50 times. A probe a thread keeps standing in is then refused by itself and the rest
   are put in. Between suspend and resume only system calls run.
-- The stubs live in 64 KB of the trace's own, allocated near the game's code. F4SE's trampoline holds only the
+- The stubs live in 128 KB of the trace's own, allocated near the game's code. F4SE's trampoline holds only the
   plugin's frame call (below).
 - Each stub's framed stretches have x64 unwind data (RtlAddFunctionTable). The exception dispatch, debuggers and a
   crash dump's walker step from inside the recorder over the stub to the engine's caller (the unit tests walk one).
@@ -244,7 +244,7 @@ Havok's). `threads` is how many distinct threads called it (`+` past 8).
 every 10 s gives the ring's losses so far and each selected probe's calls:
 `EngineTrace: on at frame N, filter all, dropped=0 lost=0, calls: Actor_Reset3D=3 ...`.
 
-The CSV's columns: `seq,frame,probe,thread,main,tag,extra`. `tag` is the probe's subject (an actor's or a quest's form
+The CSV's columns: `seq,frame,probe,thread,main,tag,extra,us,caller`. `tag` is the probe's subject (an actor's or a quest's form
 ID, or a pointer's low bits). `extra` is a second number: a quest stage, a bool argument, a wrap's or `f4mp_frame`'s
 0 for begin and 1 for end. A bool or a char argument is read at its own width (its register's low byte), and a stage at
 its 16 bits, because the game's callers set only those bits and leave the rest of the register as it was. To confirm

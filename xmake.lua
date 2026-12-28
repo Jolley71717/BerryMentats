@@ -105,7 +105,7 @@ target("TraceCore")
     set_kind("static")
     add_deps(SKYRIM and "commonlibsse-ng" or "commonlibf4", "TraceDecode")
     analyze()
-    add_files("src/trace/Trace.cpp", "src/" .. GAME .. "/Game.cpp")
+    add_files("src/trace/*.cpp|Decode.cpp", "src/" .. GAME .. "/Game.cpp")
     add_headerfiles("src/trace/**.h", "src/" .. GAME .. "/game/**.h")
     add_includedirs("src", "src/" .. GAME, { public = true })  -- its headers as trace/X.h, the game's own as game/X.h
 target_end()

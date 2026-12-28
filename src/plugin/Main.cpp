@@ -32,7 +32,7 @@ namespace Plugin
 	namespace
 	{
 		// a_size bytes of our own, executable, within a jump's reach (1.5 GB either way) of the game's code: the probes'
-		// stubs (up to 64 KB). Not the script extender's trampoline, which is small and shared.
+		// stubs (128 KB). Not the script extender's trampoline, which is small and shared.
 		std::uintptr_t AllocateNear(std::uintptr_t a_image, std::size_t a_size)
 		{
 			SYSTEM_INFO info{};
