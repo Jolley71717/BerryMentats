@@ -1,0 +1,4 @@
+First version for Skyrim Special Edition 1.7.104.
+Comes with a list of 34 functions you can record.
+You can also pick other functions by Address Library ID or by name.
+Tested together with RaceMenu.

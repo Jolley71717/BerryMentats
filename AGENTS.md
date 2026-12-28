@@ -33,7 +33,8 @@ and ask. They are F4Multiplayer's rules, adapted: the two projects share a maint
 - Nexus uploads go only through `nexus-upload.yml`, never by hand in the browser, right after the GitHub release. The
   one exception is the first file: the upload action can only add a version to a file that already exists, so that one
   is uploaded by hand once on the mod's Files page, and its file ID and the mod's API ID then go into the repository
-  variables `NEXUS_FILE_ID` and `NEXUS_MOD_ID`. A release candidate never goes to Nexus.
+  variables `NEXUS_FILE_ID` and `NEXUS_MOD_ID` (Fallout 4) or `NEXUS_SKYRIM_FILE_ID` and `NEXUS_SKYRIM_MOD_ID` (the
+  Skyrim page). A release candidate never goes to Nexus.
 - Don't tag, release or run either workflow unless the maintainer asked for that release.
 
 ### Secrets, privacy and other people
