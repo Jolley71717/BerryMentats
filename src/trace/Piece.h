@@ -18,6 +18,11 @@ namespace Trace
 {
 	class Host;
 
+	namespace Decode
+	{
+		struct Image;
+	}
+
 	// One word of a command, and the line from it on (a probe list may have spaces in it).
 	struct Word
 	{
@@ -42,6 +47,9 @@ namespace Trace
 		virtual std::string_view NameOf(std::size_t a_probe) = 0;
 		virtual std::string      StateOf(std::size_t a_probe) = 0;  // on, idle, off, refused
 		virtual std::string      WhereOf(std::size_t a_probe) = 0;  // "id=N +RVA", or "mark"
+		virtual std::string      StackedOn(std::size_t a_probe) = 0;  // whose hook it went in on ("SomeMod.dll's hook"), or empty
+
+		virtual const Decode::Image& GameImage() = 0;  // the game's code and .pdata (Decode.h)
 
 		// A probe list as the commands take it ("all", names, IDs). a_pick: one not probed yet is picked, as `on` does.
 		// Nothing, and a_error a whole reply, when it can't be read.
