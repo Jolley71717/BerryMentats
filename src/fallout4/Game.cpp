@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <utility>
 #include <vector>
 
@@ -52,6 +53,10 @@ namespace Trace
 			REL::ID{ 2229119 },  // +C42470 Pump_C42470
 		};
 
+		// The number an ID has in 1.11, the last of the ones it holds (one a game version). Its own id() asks which version is
+		// running, so it can't say at compile time.
+		consteval std::uint64_t Latest(const REL::ID& a_id) { return std::bit_cast<std::array<std::uint64_t, COMMONLIB_RUNTIMECOUNT>>(a_id).back(); }
+
 		consteval bool AddressesMatch()
 		{
 			std::size_t next = 0;
@@ -59,7 +64,7 @@ namespace Trace
 				if (probe.kind == Kind::kMark) {
 					continue;
 				}
-				if (next >= ADDRESSES.size() || ADDRESSES[next].id() != probe.id) {
+				if (next >= ADDRESSES.size() || Latest(ADDRESSES[next]) != probe.id) {
 					return false;
 				}
 				++next;
