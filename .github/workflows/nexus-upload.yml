@@ -50,11 +50,11 @@ jobs:
             fallout4)
               zip="BerryMentats-$version.zip"; dll=F4SE/Plugins/BerryMentats.dll; notes="NEXUS-$version.txt"
               domain=fallout4; display="Berry Mentats $version"
-              description="A tool for mod authors: an F4SE plugin that counts and orders Fallout 4's engine calls. Install with a mod manager or extract into Fallout 4\Data. It does nothing until asked (console: enginetrace on)." ;;
+              description="A tool for mod authors. Shows which of Fallout 4's functions get called, how many times, and in what order. Install it with your mod manager. To start, type bm list in the console." ;;
             skyrim)
               zip="BerryMentats-Skyrim-$version.zip"; dll=SKSE/Plugins/BerryMentats.dll; notes="NEXUS-SKYRIM-$version.txt"
               domain=skyrimspecialedition; display="Berry Mentats - Skyrim $version"
-              description="A tool for mod authors: an SKSE plugin that counts and orders Skyrim Special Edition's engine calls. Install with a mod manager or extract into Skyrim Special Edition\Data. It does nothing until asked (console: enginetrace on)." ;;
+              description="A tool for mod authors. Shows which of Skyrim's functions get called, how many times, and in what order. Install it with your mod manager. To start, type bm list in the console." ;;
             *) echo "::error::$GAME is not a game this mod is built for (fallout4 or skyrim)"; exit 1 ;;
           esac
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$zip"
