@@ -54,7 +54,7 @@ by itself: probes go in only when asked.
   ```
   puts those probes in at the first frame after the game's data is loaded, so a run counts from the main menu on. A
   word is a built-in probe, any game function by its Address Library ID, or a function by the name CommonLibF4 gives
-  it (930 of them ship in the plugin). The console's `enginetrace on` takes the same words.
+  it (1307 of them ship in the plugin). The console's `enginetrace on` takes the same words.
 - **Your own names** (optional): `BerryMentats-names.tsv` beside the DLL, one `ID<TAB>name` a line (or a header line
   naming `id` and `name` columns), names the IDs CommonLibF4 doesn't. It is yours: the plugin never ships one.
 - **The log**: F4SE's log folder, `Documents\My Games\Fallout4\F4SE`, a `.log` named as the plugin. While recording, a
@@ -105,7 +105,7 @@ Licensed under the GPL v3 with the modding exception in EXCEPTIONS.
 
 Built with others' code:
 
-- [CommonLibF4](https://github.com/libxse/commonlibf4) (`lib/commonlibf4`), GPL-3.0-or-later with the Modding
+- [CommonLibF4](https://github.com/Jolley71717/commonlibf4) (`lib/commonlibf4`), GPL-3.0-or-later with the Modding
   Exception and the GPL-3.0 Linking Exception. The shipped table of function names (`src/fallout4/game/CommonLibNames.h`) is
   generated from its headers by `tools/names.lua` and carries the same license.
 - [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) (`lib/commonlibsse-ng`), in the Skyrim build:
