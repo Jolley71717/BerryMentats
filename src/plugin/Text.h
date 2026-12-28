@@ -35,6 +35,7 @@ namespace Plugin::Text
 		std::uint32_t frame = 0;
 		std::uint64_t rows = 0;
 		std::uint64_t dropped = 0;
+		std::string_view tail;  // the file with what led up to it (CrashTail.h), or nothing
 	};
 
 	// The fault's line for the log, laid out as the log's other lines are (both CommonLibs' spdlog pattern
@@ -119,6 +120,10 @@ namespace Plugin::Text
 		number(a_fault.rows, 10, 0);
 		put(" dropped ");
 		number(a_fault.dropped, 10, 0);
+		if (!a_fault.tail.empty()) {
+			put(", what led up to it in ");
+			put(a_fault.tail);
+		}
 		put(" (first chance: the game crashes unless a handler takes it)\r\n");
 		return n;
 	}

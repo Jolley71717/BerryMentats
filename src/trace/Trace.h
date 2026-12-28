@@ -19,6 +19,9 @@
 // Nothing is patched until Command("on ...") names probes, and with recording off each probe costs one byte read.
 namespace Trace
 {
+	class ModuleMap;
+	class Ring;
+
 	// At plugin load: the host, and the game's main thread (what the counts call `main`).
 	void Init(Host& a_host, std::uint32_t a_mainThread);
 
@@ -47,6 +50,15 @@ namespace Trace
 		std::uint64_t  dropped = 0;    // of them, written over
 		std::uintptr_t stubs = 0;      // the probes' stubs' memory, 0 before the first `on`
 		std::size_t    stubsSize = 0;
+
+		// For what led up to it (CrashTail.h)
+		const Ring*      ring = nullptr;     // null before the first `on`
+		const ModuleMap* modules = nullptr;  // as last listed: never listed again here
+		std::uint64_t    ticksPerSecond = 0;  // of Row::time
 	};
 	[[nodiscard]] CrashFacts Facts() noexcept;
+
+	// A probe's name while the game crashes. A picked probe's is complete before the count that covers it is published and
+	// never changes after (Picks::Table), so no lock is needed; empty for a number no probe has.
+	[[nodiscard]] std::string_view CrashNameOf(std::size_t a_probe) noexcept;
 }

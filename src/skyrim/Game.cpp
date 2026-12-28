@@ -108,5 +108,9 @@ namespace Trace
 		}
 
 		std::optional<std::uint32_t> BuiltInOffset(std::uint32_t a_id) { return OffsetOf(a_id); }
+
+		// Not written for Skyrim yet: no form is known, so names stay empty and `enginetrace names <formid>` says so. What each
+		// field is to hold is in trace/Game.h, and src/fallout4/Game.cpp has the other game's.
+		std::optional<FormInfo> Describe(std::uint32_t) { return std::nullopt; }
 	}
 }

@@ -3,6 +3,9 @@
 #include <F4SE/Impl/PCH.h>
 #include <RE/B/BSGraphics.h>
 #include <RE/T/TESForm.h>
+#include <RE/T/TESFormUtil.h>
+#include <RE/T/TESFullName.h>
+#include <RE/T/TESObjectREFR.h>
 
 #include "trace/Probes.h"
 
@@ -107,5 +110,38 @@ namespace Trace
 		}
 
 		std::optional<std::uint32_t> BuiltInOffset(std::uint32_t a_id) { return static_cast<std::uint32_t>(REL::ID{ a_id }.offset()); }
+
+		// The game's own ways to each, all of which only read (1.11.240):
+		// - the form: TESForm::GetFormByNumericID, +311B80 (ID 2193092), its map under its lock.
+		// - the kind: the table of record types, +2EDBB60 (ID 1309967), 0x9F of them.
+		// - the editor ID: TESForm's slot 0x3A. Most kinds share +262490 (ID 2189509), an empty string; quests, keywords,
+		//   races, worlds, cells, globals and idles return the one they keep; a reference (+5133E0, ID 2201123) asks its base.
+		// - the name: TESFullName's slot 8, +255980 (ID 2189256), or the map of names of the kinds without one, which the
+		//   game reads with no lock too (+3160F0, ID 2193217). Not a reference's GetDisplayFullName (+513630, ID 2201126):
+		//   that one adds extra data to a damaged item, so asking would change the game.
+		// - the file: TESForm::GetFile(0), +3123D0 (ID 2193103), the first of the files that have the form.
+		std::optional<FormInfo> Describe(std::uint32_t a_formId)
+		{
+			const auto form = RE::TESForm::GetFormByNumericID(a_formId);
+			if (!form) {
+				return std::nullopt;
+			}
+			const auto text = [](const char* a_text) { return std::string{ a_text ? a_text : "" }; };
+			FormInfo   out;
+			if (static_cast<std::size_t>(form->GetFormType()) < RE::TESForm::GetFormEnumString().size()) {
+				out.kind = text(form->GetFormTypeString());
+			}
+			out.editorId = text(form->GetFormEditorID());
+			if (const auto reference = form->As<RE::TESObjectREFR>()) {
+				const auto base = reference->GetObjectReference();
+				out.base = base ? base->GetFormID() : 0;
+			} else {
+				out.name = RE::TESFullName::GetFullName(*form);
+			}
+			if (const auto file = form->GetFile(0)) {
+				out.file = text(file->filename);
+			}
+			return out;
+		}
 	}
 }

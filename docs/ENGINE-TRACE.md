@@ -203,6 +203,7 @@ then, on the main thread.
 | `enginetrace off` | stops recording; the counts and rows stay |
 | `enginetrace dump` | one log line per probe, and the ring's rows to `<plugin>.csv` beside the log |
 | `enginetrace clear` | every count and row gone |
+| `enginetrace names [on\|off\|<formid>]` | the name and kind behind a form ID, or a `name` column in the dump's CSV (["Form names"](#form-names)) |
 | `enginetrace list` | each probe: name, kind, `id=N +RVA`, `on`/`idle`/`off`/`refused`, why it was refused or whose hook it is stacked on, `ordered`: `Actor_Reset3D entry id=2229913 +C742F0 on ordered; TaskQueue_Drain entry id=2229181 +C45150 on (stacked on f4se_1_11_240.dll's hook)` |
 | `enginetrace only <formid>\|players\|all` | actor probes' calls for one actor, for the players (["The players filter"](#the-players-filter)), or everyone's. Probes whose tag is no actor (quests, job lists) and marks are never filtered |
 | `enginetrace ring <probe,...\|all\|default\|none>` | which probes' calls become ring rows (`default`: the table's `ordered` ones). Busy probes (`JobList_Wait`, 39 callers, many a frame; `Actor_Update`; the movement probes) are counted only: named here, they fill the ring in seconds |
@@ -244,13 +245,34 @@ Havok's). `threads` is how many distinct threads called it (`+` past 8).
 every 10 s gives the ring's losses so far and each selected probe's calls:
 `EngineTrace: on at frame N, filter all, dropped=0 lost=0, calls: Actor_Reset3D=3 ...`.
 
-The CSV's columns: `seq,frame,probe,thread,main,tag,extra,us,caller`. `tag` is the probe's subject (an actor's or a quest's form
+The CSV's columns: `seq,frame,probe,thread,main,tag,extra,us,caller`, and `name` with `names on`. `tag` is the probe's subject (an actor's or a quest's form
 ID, or a pointer's low bits). `extra` is a second number: a quest stage, a bool argument, a wrap's or `f4mp_frame`'s
 0 for begin and 1 for end. A bool or a char argument is read at its own width (its register's low byte), and a stage at
 its 16 bits, because the game's callers set only those bits and leave the rest of the register as it was. To confirm
 the frame grouping `order` uses, look in the CSV: a `JobList_MainStep` pair (on the JobListManager thread) and the
 `f4mp_frame` pair (on the main thread) of one frame should carry the same frame number, or `split` says how often they
 don't.
+
+## Form names
+
+`enginetrace names <formid>` says what a form ID is: its record type, display name, editor ID and the plugin it is from,
+and for a placed reference also its base form.
+
+```
+enginetrace names 19FD9
+00019FD9: NPC_ Preston Garvey from Fallout4.esm
+```
+
+`enginetrace names on` gives the dump's CSV a last column, `name`, with the same text for each row whose tag is a form ID
+(quoted when it holds a comma or a quote; empty for a tag that is a number or a pointer). `names off` takes it away.
+
+- Forms are looked up on the main thread when the command or the dump runs, never as a call is recorded. A form gone by
+  then has no name, and an ID the game has used again since names the newer form.
+- The game keeps the editor ID of few kinds (quests, keywords, races, worlds, cells, globals, idles). The name is the
+  form's own in the game's language, not a renamed item's or a placed reference's.
+- The player character is always "the player": the name typed for it is private. A co-op mod's stand-in for another
+  player is a form like any other here, so look before sharing a dump from a co-op game.
+- Fallout 4 only so far. In Skyrim nothing is known of a form yet, and the column stays empty.
 
 ## The ini
 
@@ -334,7 +356,7 @@ corruption and the like), the handler writes one line to the log before the game
 logger's unless that one put its own vectored handler first in line after this plugin loaded:
 
 ```
-[09:05:07.042] [ 812 ] [W] EngineTrace: exception C0000005 at +C45150 in the game's exe, thread 812 (main), frame 4521, recording on, ring rows 1200 dropped 3 (first chance: the game crashes unless a handler takes it)
+[09:05:07.042] [ 812 ] [W] EngineTrace: exception C0000005 at +C45150 in the game's exe, thread 812 (main), frame 4521, recording on, ring rows 1200 dropped 3, what led up to it in <plugin>-crash.txt (first chance: the game crashes unless a handler takes it)
 ```
 
 The place is a +RVA in the game's exe, in the probes' stubs, or in the plugin's DLL, or an address elsewhere. The time
@@ -342,7 +364,7 @@ stamp is laid out as the log's other lines, so a view of the log's last seconds 
 
 - It is safe in a crashing process. It writes through a handle to the log of its own, opened at load (appends from it
   and from spdlog don't overwrite each other). It takes no lock (spdlog's may be held by the thread that faulted),
-  allocates nothing and formats with `std::to_chars` into a buffer on the stack. One thread writes at a time, and a
+  allocates nothing and formats with `std::to_chars` into a buffer made before. One thread writes at a time, and a
   fault inside the handler doesn't write again. A stack overflow gets no line: the handler would run on the thread that
   overflowed, with only the guard page's slack left, and a second overflow there would end the game before a crash
   logger could write its report.
@@ -350,7 +372,37 @@ stamp is laid out as the log's other lines, so a view of the log's last seconds 
   own `__try`, the trace's form ID read). The line says "first chance", and each faulting address gets one line, then
   past 32 addresses one line a second at most, so a fault the game catches over and over doesn't fill the log.
 - A fast fail (`__fastfail`) ends the process without any exception handler, and so without a line.
-- It isn't the crash flight recorder of the roadmap: it says where and when, not the calls before.
+
+### What led up to it
+
+With each such line, `<plugin>-crash.txt` beside the log gets that line again and what came before the fault:
+
+```
+The last 40 recorded calls before it, oldest first:
+  12.408 ms before  main  frame 4520  Actor_Reset3D  tag 00019FD9  extra 0  from +CA2601
+  0.031 ms before  thread 9120  frame 4521  JobList_MainStep  tag 00000000  extra 0  from SomeMod.dll+1A2B
+The last 15 on the thread that faulted, oldest first:
+  ...
+Code addresses on the faulting thread's stack, newest first (a scan, not a call stack: some may be left from calls that had returned):
+  +C74310
+  SomeMod.dll+1A2B
+  stub+140
+```
+
+`from` and the stack name whose code it is: `+RVA` in the game, a DLL's name, `stub+` in a probe's stub, or `?` and the
+address where no listed module is.
+
+- Only calls in the ring are there, so of ordered probes (`enginetrace ring`), and only while recording was on. With
+  recording off the file says so and still has the stack.
+- The stack part is a scan of the thread's last 64 KB for addresses in a module's code with a call right before them. It
+  isn't an unwind, which takes locks the faulting thread may hold and faults on a damaged stack. So an address can be left
+  over from a call that had returned, and the same goes for its place in the list.
+- A DLL loaded since the modules were last listed (at load, at the first frame, at `enginetrace on`, every 10 seconds of
+  recording, and at a dump) shows as `?` in the calls and is left out of the stack.
+- The first 8 faults of a game keep their part of the file. After them each new one is written over the last, so the file
+  stays small and the newest is always in it. The first fault of the next game replaces the file's text.
+- A fault that is caught is in it as a crash is: the last part of the file is the one to read after a crash. A crash at an
+  address that faulted earlier in the same game, and was caught then, gets no second line or part.
 
 ## In Skyrim
 
