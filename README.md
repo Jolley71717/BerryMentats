@@ -35,10 +35,10 @@ and the CSV work as below, with these differences:
 - Its zip is `BerryMentats-Skyrim-X.Y.Z.zip` (from 0.2.0 on); `BerryMentats-X.Y.Z.zip` is Fallout 4's.
 - The DLL goes in `Data\SKSE\Plugins`, the ini and the names file beside it. The log and the CSV are in
   `Documents\My Games\Skyrim Special Edition\SKSE`.
-- It has a table of its own, 34 probes: `Main_Update`, `Actor_DoReset3D`, `AIProcess_Update3DModel`, the steps that
+- It has a table of its own, 35 probes: `Main_Update`, `Actor_DoReset3D`, `AIProcess_Update3DModel`, the steps that
   make an NPC's head down to the face paint step (`NPC_LoadHead` to `Head_PreparePart`), and how a player swims, jumps
-  and lands, mounts and sits (docs/ENGINE-TRACE.md lists them). Any other function goes by its Address Library ID, or by one of the 1007 names CommonLibSSE-NG gives.
-- The table has no wrap probe and no marks, so `between` has no spans to judge there yet.
+  and lands, mounts and sits, and a script's own marks (docs/ENGINE-TRACE.md lists them). Any other function goes by its Address Library ID, or by one of the 1007 names CommonLibSSE-NG gives.
+- The table has no wrap probe and no marks from other plugins, so `between` has no spans to judge there yet.
 
 ## Using it
 

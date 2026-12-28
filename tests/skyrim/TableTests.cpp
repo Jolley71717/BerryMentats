@@ -4,6 +4,8 @@
 #include "GameExe.h"
 #include "Test.h"
 
+#include "trace/FormNames.h"
+#include "trace/PapyrusMarks.h"
 #include "trace/Probes.h"
 #include "trace/Stub.h"
 
@@ -22,6 +24,25 @@ namespace
 		const auto site = GameExe::At<std::array<std::uint8_t, 5>>(a_exe.image, a_rva);
 		const auto target = Trace::Stub::CallTarget(site, BASE + a_rva);
 		return target ? std::optional{ static_cast<std::uint32_t>(*target - BASE) } : std::nullopt;
+	}
+
+	// The text at a_rva, 64 bytes of it at most.
+	std::string TextAt(const GameExe::Loaded& a_exe, std::uint64_t a_rva)
+	{
+		std::string out;
+		while (out.size() < 64 && a_rva + out.size() < a_exe.image.size() && a_exe.image[a_rva + out.size()] != 0) {
+			out += static_cast<char>(a_exe.image[a_rva + out.size()]);
+		}
+		return out;
+	}
+
+	// What the 7-byte lea at a_rva points to, as an RVA. a_opcode has the register it goes in.
+	std::optional<std::uint32_t> Pointed(const GameExe::Loaded& a_exe, std::uint32_t a_rva, std::array<std::uint8_t, 3> a_opcode)
+	{
+		if (GameExe::At<std::array<std::uint8_t, 3>>(a_exe.image, a_rva) != a_opcode) {
+			return std::nullopt;
+		}
+		return a_rva + 7 + GameExe::At<std::uint32_t>(a_exe.image, a_rva + 3);
 	}
 
 	// The string a command's pointer at a_rva names, in lower case: the game compares names in any case.
@@ -83,4 +104,59 @@ TEST("Skyrim: on the game's own exe (BM_GAME_EXE), the frame call, the paint ste
 	look(SCRIPT, SCRIPT_COUNT);
 	look(CONSOLE, CONSOLE_COUNT);
 	CHECK(spares == 2);
+}
+
+TEST("Skyrim: a script's mark is in the table, ordered, for no actor, and only its text says what it is")
+{
+	auto i = Trace::Probes::Find("papyrus_mark");
+	REQUIRE(i < Trace::Probes::COUNT);
+	CHECK(Trace::PapyrusMarks::Is(i));
+	CHECK(PROBES[i].kind == Trace::Probes::Kind::kEntry);
+	CHECK(PROBES[i].ordered);
+	CHECK(!PROBES[i].actor);
+	CHECK(PROBES[i].tag.from == Trace::Probes::From::kNone);
+	CHECK(!Trace::FormNames::TagIsForm(i));
+}
+
+TEST("Skyrim: on the game's own exe (BM_GAME_EXE), papyrus_mark is on the function Papyrus knows as Debug.Trace, before it asks whether the log is on")
+{
+	const auto exe = GameExe::Load();
+	if (!exe) {
+		Test::Print("  skipped: BM_GAME_EXE does not name the game's exe\n");
+		return;
+	}
+	auto i = Trace::Probes::Find("papyrus_mark");
+	REQUIRE(i < Trace::Probes::COUNT);
+	const auto& probe = PROBES[i];
+	// +A1FBF0 makes the native: its class and name, then the function it calls (kept at +0x50).
+	const auto script = Pointed(*exe, 0xA20F8F, { 0x4C, 0x8D, 0x05 }), name = Pointed(*exe, 0xA20F96, { 0x48, 0x8D, 0x15 });
+	REQUIRE(script && name);
+	CHECK(TextAt(*exe, *script) == "Debug");
+	CHECK(TextAt(*exe, *name) == "Trace");
+	CHECK(Pointed(*exe, 0xA20FA8, { 0x48, 0x8D, 0x05 }) == probe.rva);
+	// cmp byte [bEnableTrace's value],0 comes after the bytes the probe moves.
+	const auto test = probe.rva + 0xD;
+	CHECK((GameExe::At<std::array<std::uint8_t, 2>>(exe->image, test) == std::array<std::uint8_t, 2>{ 0x80, 0x3D }));
+	const auto value = test + 7 + GameExe::At<std::uint32_t>(exe->image, test + 2);
+	CHECK(GameExe::At<std::uint8_t>(exe->image, value) == 0);  // off by default
+	CHECK(TextAt(*exe, GameExe::At<std::uint64_t>(exe->image, value + 8) - BASE) == "bEnableTrace:Papyrus");
+}
+
+TEST("Skyrim: on the game's own exe (BM_GAME_EXE), the record types' table is in the order of their numbers")
+{
+	const auto exe = GameExe::Load();
+	if (!exe) {
+		Test::Print("  skipped: BM_GAME_EXE does not name the game's exe\n");
+		return;
+	}
+	// What Describe takes a form's kind from: +2078210 (ID 359120), 138 of { number, name, code }.
+	constexpr std::uint32_t TABLE = 0x2078210, SIZE = 0x18, COUNT = 138;
+	const auto              kind = [&](std::uint32_t a_type) { return TextAt(*exe, GameExe::At<std::uint64_t>(exe->image, TABLE + a_type * SIZE + 8) - BASE); };
+	for (std::uint32_t i = 0; i < COUNT; ++i) {
+		CHECK(GameExe::At<std::uint32_t>(exe->image, TABLE + i * SIZE) == i);
+		CHECK(kind(i).size() == 4);
+	}
+	CHECK(kind(43) == "NPC_");
+	CHECK(kind(61) == "REFR");
+	CHECK(kind(62) == "ACHR");
 }
