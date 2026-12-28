@@ -23,7 +23,7 @@
 //
 // The times are of Row::time, the system's performance counter: 0.1 microseconds a step on most PCs, so a single call
 // shorter than that reads 0 or one step, and only the total of many says much. A call's time holds a part of the recorder's own
-// work for it, and all of its work for the timed calls nested in it (docs/ENGINE-TRACE.md has what that was measured at).
+// work for it, and all of its work for the timed calls nested in it (the unit tests print how much that is).
 namespace Trace::Timing
 {
 	// A probe whose rows are pairs, and since when: the clock when its timed stub took over and when it was taken out

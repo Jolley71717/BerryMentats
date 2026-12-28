@@ -143,16 +143,24 @@ target(NAME)
 target_end()
 end
 
+-- the timing tests, part of UnitTests but optimized, unlike the rest: one prints what the recorder costs, as the plugin's own
+-- build has it. A target of its own, without the precompiled header (MSVC ignores /O2 where the header had none).
+target("TimingTests")
+    set_kind("object")
+    analyze()
+    add_files("tests/TimingTests.cpp")
+    set_optimize("faster")
+    add_includedirs("src", "src/" .. GAME, "tests")
+target_end()
+
 -- unit tests for the trace core's game-free headers and the plugin's text handling (no game needed). Built by a plain
 -- `xmake build`, so whatever runs the tests after a build never runs an old binary. The exit code is the number of
 -- failed tests.
 target("UnitTests")
     set_kind("binary")
-    add_deps("TraceDecode")
+    add_deps("TraceDecode", "TimingTests")
     analyze()
     add_files("tests/*.cpp|TimingTests.cpp", "tests/" .. GAME .. "/**.cpp")
-    -- optimized, unlike the rest: it prints what the recorder costs, as the plugin's own build would have it
-    add_files("tests/TimingTests.cpp", { cxxflags = is_plat("windows") and "/O2" or "-O2" })
     add_headerfiles("tests/*.h", "tests/" .. GAME .. "/**.h")
     set_optimize("none")
     set_pcxxheader("tests/pch.h")

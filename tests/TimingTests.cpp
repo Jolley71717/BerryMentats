@@ -1,12 +1,21 @@
 // Timing (src/trace/Timing.h, docs/ENGINE-TRACE.md): calls paired from the ring's rows, what each took itself, and the
-// slow frames. And what the recorder itself costs, measured on this machine and printed: this file is built optimized
-// (xmake.lua), as the plugin is.
+// slow frames. And what the recorder itself costs, measured on this machine and printed: this file is built optimized,
+// as the plugin is, and without the tests' precompiled header (xmake.lua).
 
 #include "Test.h"
 
 #include "trace/Record.h"
 #include "trace/Stub.h"
 #include "trace/Timing.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
 
 #if defined(_WIN32) && defined(_M_X64)
 #	include <Windows.h>
