@@ -139,12 +139,12 @@ namespace
 		data.dropped = 18'446'744'073'709'551'615u;
 		data.lost = 2;
 		data.last = { row, row };
-		data.times = { { .probe = a_text, .calls = 3, .totalUs = 1.5, .ownUs = 0.1, .averageUs = 1e-7, .worstUs = 12345.678, .worstFrame = 8, .neverReturned = 1 } };
-		data.flags = { { .probe = a_text, .what = a_text, .count = 2, .frame = 3, .thread = 4, .caller = a_text }, { .probe = "b", .what = "c" } };
-		data.crash = { .what = a_text, .stack = { a_text, "+10" }, .rows = { row } };
-		data.names = { { .id = { 0xFF000801 }, .name = a_text, .kind = a_text } };
-		data.hooks = { { .where = a_text, .name = a_text, .how = a_text, .by = a_text } };
-		data.comparison = { .file = a_text, .written = a_text, .game = a_text, .version = a_text, .filter = a_text, .figures = { { a_text, 1.5, std::nullopt } },
+		data.times = std::vector<Report::Time>{ { .probe = a_text, .calls = 3, .totalUs = 1.5, .ownUs = 0.1, .averageUs = 1e-7, .worstUs = 12345.678, .worstFrame = 8, .neverReturned = 1 } };
+		data.flags = std::vector<Report::Flag>{ { .probe = a_text, .what = a_text, .count = 2, .frame = 3, .thread = 4, .caller = a_text }, { .probe = "b", .what = "c" } };
+		data.crash = Report::Crash{ .what = a_text, .stack = { a_text, "+10" }, .rows = { row } };
+		data.names = std::vector<Report::FormName>{ { .id = { 0xFF000801 }, .name = a_text, .kind = a_text } };
+		data.hooks = std::vector<Report::Hook>{ { .where = a_text, .name = a_text, .how = a_text, .by = a_text } };
+		data.comparison = Report::Comparison{ .file = a_text, .written = a_text, .game = a_text, .version = a_text, .filter = a_text, .figures = { { a_text, 1.5, std::nullopt } },
 			.probes = { { a_text, 2.0, true, { { a_text, 1.0, 2.0 } } }, { "b", std::nullopt, false, {} } }, .onlyNow = { a_text }, .onlyBefore = { a_text, "x" } };
 		return data;
 	}
@@ -338,6 +338,8 @@ TEST("report: a file that is no JSON is refused, with the line")
 	}
 	CHECK(Why("{\n\"a\": 1,\n}").starts_with("line 3: "));
 	CHECK(Why(std::string(100'000, '[')) == "line 1: nested too deep");
+	CHECK(Why(std::string(17, '[') + std::string(17, ']')) == "not a report of enginetrace's");
+	CHECK(Why(std::string(18, '[') + std::string(18, ']')) == "line 1: nested too deep");
 	CHECK(Why("[" + std::string(2 * Report::Parser::MAX_VALUES, '1') + "]") == "not a report of enginetrace's");
 	std::string many = "[1";
 	for (std::size_t i = 0; i < Report::Parser::MAX_VALUES; ++i) {
@@ -450,8 +452,8 @@ TEST("report: a time that grew counts as a difference as the calls do")
 {
 	auto now = Recording({ Called("Often", 3000), Called("Slow", 1000) });
 	auto before = Recording({ Called("Often", 1000), Called("Slow", 1000) });
-	now.times = { { .probe = "Slow", .calls = 1000, .averageUs = 50 } };
-	before.times = { { .probe = "Slow", .calls = 1000, .averageUs = 10 } };
+	now.times = std::vector<Report::Time>{ { .probe = "Slow", .calls = 1000, .averageUs = 50 } };
+	before.times = std::vector<Report::Time>{ { .probe = "Slow", .calls = 1000, .averageUs = 10 } };
 	const auto out = Report::Compare(now, before, "x.json");
 	CHECK(out.probes[0].name == "Slow");
 	CHECK(out.probes[1].name == "Often");
@@ -498,7 +500,7 @@ TEST("report: the page has the figures of the data")
 	probe.form = true;
 	auto data = Recording({ probe });
 	data.last = { { .seq = 1, .frame = 42, .us = 1234567, .probe = "Some_Function", .thread = 77, .main = true, .tag = { 0x14 }, .extra = 6, .caller = "+1A2B" } };
-	data.names = { { .id = { 0x14 }, .name = "Player", .kind = "NPC" } };
+	data.names = std::vector<Report::FormName>{ { .id = { 0x14 }, .name = "Player", .kind = "NPC" } };
 	const auto page = Report::ToHtml(data);
 	for (const std::string_view text : { "1,234,567", "12,346", "25.0%", "SomeMod.dll+20", "1,234.567", "00000014</span> Player", "77 <small>main</small>", "about 10 frames a second", ">The last calls<" }) {
 		if (!page.contains(text)) {
