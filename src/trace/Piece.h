@@ -99,5 +99,8 @@ namespace Trace
 
 		// Listed anew at each call (some milliseconds).
 		virtual GameMemory GetGameMemory() { return {}; }
+
+		// The game's function at an offset, "ID 2229913 Actor::Reset3D", the ID alone when it has no name, or nothing.
+		virtual std::string FunctionAt(std::uint32_t) { return {}; }
 	};
 }

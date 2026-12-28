@@ -406,6 +406,10 @@ namespace Trace::Report
 
 	std::string ToHtml(const Data& a_data);
 
-	// `enginetrace report ...`: a_words[0] is the word itself. Main thread.
-	std::string Command(Core& a_core, std::span<const Word> a_words);
+	// The sections of the other pieces: the times, the thread flags, what other DLLs changed, and with `names on` the forms'
+	// names (ReportSections.cpp, which needs the running game). Main thread.
+	void Fill(Core& a_core, Data& a_data);
+
+	// `enginetrace report ...`: a_words[0] is the word itself. a_fill adds to what Gather has. Main thread.
+	std::string Command(Core& a_core, std::span<const Word> a_words, void (*a_fill)(Core&, Data&) = nullptr);
 }

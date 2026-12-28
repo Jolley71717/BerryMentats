@@ -379,6 +379,9 @@ counts as frames in which nothing was called.
 - The counts have no clock of their own. Calls a second are given only when the rows held reach over 95% of the frames
   counted, and come from the frames a second the rows show. Otherwise there are only calls a frame.
 - A wrap probe and `f4mp_frame` are counted twice a call, as it begins and as it ends, as in the dump's `calls=`.
+- What the other pieces know is in it too: how long timed probes took, the thread flags, every place other DLLs changed,
+  and after `names on` what the form IDs in the last rows are. Finding the changed places makes the game stand still for a
+  moment. A crash isn't in it: that is in `<plugin>-crash.txt`.
 - Beside an earlier recording, `Change` is the calls a frame now as a multiple of the earlier. The biggest change comes
   first, whichever way it went (and the average time's, where both were timed). A probe with fewer than 20 calls in both
   comes last. One that was off or refused in one of the two is listed as recorded only in the other, not as called 0 times.
@@ -469,8 +472,9 @@ enginetrace names 19FD9
   then has no name, and an ID the game has used again since names the newer form.
 - The game keeps the editor ID of few kinds (quests, keywords, races, worlds, cells, globals, idles). The name is the
   form's own in the game's language, not a renamed item's or a placed reference's.
-- The player character is always "the player": the name typed for it is private. A co-op mod's stand-in for another
-  player is a form like any other here, so look before sharing a dump from a co-op game.
+- The player character is always "the player": the name typed for it is private. A co-op mod that writes a
+  friend's name into an NPC's own record would show it, so look before sharing a dump from a co-op game. F4Multiplayer
+  doesn't.
 - Fallout 4 only so far. In Skyrim nothing is known of a form yet, and the column stays empty.
 
 ## Every function that ran

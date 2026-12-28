@@ -1397,7 +1397,7 @@ summary { cursor: pointer; overflow-wrap: anywhere; }
 		}
 	}
 
-	std::string Command(Core& a_core, std::span<const Word> a_words)
+	std::string Command(Core& a_core, std::span<const Word> a_words, void (*a_fill)(Core&, Data&))
 	{
 		std::optional<Data> before;
 		std::string         file;
@@ -1430,6 +1430,9 @@ summary { cursor: pointer; overflow-wrap: anywhere; }
 		auto data = Gather(a_core, std::format("{:%Y-%m-%d %H:%M} UTC", std::chrono::floor<std::chrono::minutes>(std::chrono::system_clock::now())));
 		if (data.Frames() == 0 && data.rows == 0) {
 			return "error: nothing has been recorded yet (enginetrace on)";  // and an earlier report stays as it is
+		}
+		if (a_fill) {
+			a_fill(a_core, data);
 		}
 		if (before) {
 			data.comparison = Compare(data, *before, file);

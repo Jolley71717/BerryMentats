@@ -527,9 +527,9 @@ namespace Trace::Hooks
 		};
 
 		// What the lists call a place, a function or a table of the game's.
-		std::string NameAt(std::uint32_t a_rva)
+		std::string NameAt(std::uint32_t a_rva, std::string_view a_name)
 		{
-			return std::format("+{:X}", a_rva);  // THE NAME GOES HERE: Game::IdAt(a_rva)'s ID, and its shipped name
+			return a_name.empty() ? std::format("+{:X}", a_rva) : std::format("+{:X} ({})", a_rva, a_name);
 		}
 
 		std::string Lower(std::string_view a_text)
@@ -570,6 +570,9 @@ namespace Trace::Hooks
 		const auto  begun = std::chrono::steady_clock::now();
 		const auto& modules = a_core.Modules();
 		auto        found = Scan(a_core.GetGameMemory(), modules);
+		for (auto& change : found.changes) {
+			change.name = change.kind == Kind::kSlot ? std::string{} : a_core.FunctionAt(change.kind == Kind::kFunction ? change.place : change.function);
+		}
 		found.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();  // listing the memory too
 		return found;
 	}
@@ -590,24 +593,24 @@ namespace Trace::Hooks
 		return out;
 	}
 
-	std::string Line(const Change& a_change)
+	std::string How(const Change& a_change)
 	{
-		std::string what;
 		switch (a_change.kind) {
 		case Kind::kFunction:
-			what = "function";
-			break;
+			return "function";
 		case Kind::kCall:
-			what = std::format("call in {}", NameAt(a_change.function));
-			break;
+			return std::format("call in {}", NameAt(a_change.function, a_change.name));
 		case Kind::kJump:
-			what = std::format("jump in {}", NameAt(a_change.function));
-			break;
+			return std::format("jump in {}", NameAt(a_change.function, a_change.name));
 		case Kind::kSlot:
-			what = std::format("slot 0x{:X} of the {} at {}", a_change.index, a_change.vtable ? "vtable" : "table", NameAt(a_change.function));
-			break;
+			return std::format("slot 0x{:X} of the {} at +{:X}", a_change.index, a_change.vtable ? "vtable" : "table", a_change.function);
 		}
-		return std::format("{} {} -> {}{}{}", a_change.kind == Kind::kFunction ? NameAt(a_change.place) : std::format("+{:X}", a_change.place), what, a_change.goes,
+		return {};
+	}
+
+	std::string Line(const Change& a_change)
+	{
+		return std::format("{} {} -> {}{}{}", a_change.kind == Kind::kFunction ? NameAt(a_change.place, a_change.name) : std::format("+{:X}", a_change.place), How(a_change), a_change.goes,
 			a_change.owner.empty() ? std::format(" ({})", NOBODY) : std::string{}, a_change.under ? " (under this plugin's probe)" : "");
 	}
 

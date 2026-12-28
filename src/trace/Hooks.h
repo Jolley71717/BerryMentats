@@ -37,6 +37,7 @@ namespace Trace::Hooks
 		std::uint64_t code = 0;        // and from there through trampolines: the hook's own code, as far as it can be told
 		std::string   owner;           // the file name of the DLL that code is in; empty: memory no module owns
 		std::string   goes;            // `code` as ModuleMap::Describe has it
+		std::string   name;            // the function's, as Core::FunctionAt has it (Read fills it), or empty
 	};
 
 	struct Found
@@ -67,6 +68,9 @@ namespace Trace::Hooks
 
 	// The DLLs, the one with the most places first.
 	std::vector<Owner> ByOwner(const Found& a_found);
+
+	// What was changed, without where it leads: "call in +1A00".
+	std::string How(const Change& a_change);
 
 	// One place in words: "+1A2B call in +1A00 -> SomeMod.dll+30".
 	std::string Line(const Change& a_change);

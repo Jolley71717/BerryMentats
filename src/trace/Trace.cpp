@@ -1217,6 +1217,15 @@ namespace Trace
 				const auto shipped = Names::NameIn(Names::COMMONLIB, a_id);
 				return shipped.empty() ? localNames.NameOf(a_id) : shipped;
 			}
+			std::string FunctionAt(std::uint32_t a_rva) override
+			{
+				const auto id = Game::IdAt(a_rva);
+				if (!id) {
+					return {};
+				}
+				const auto name = NameOfId(*id);
+				return name.empty() ? std::format("ID {}", *id) : std::format("ID {} {}", *id, name);
+			}
 			bool DataReady() override { return dataReady.load(); }
 
 			std::optional<std::vector<std::size_t>> ProbeList(std::string_view a_text, bool a_pick, std::string& a_error) override
@@ -1258,7 +1267,7 @@ namespace Trace
 			Piece{ "callers", Callers::Command },
 			Piece{ "names", FormNames::Command },
 			Piece{ "hooks", Hooks::Command },
-			Piece{ "report", Report::Command },
+			Piece{ "report", [](Core& a_core, std::span<const Word> a_words) { return Report::Command(a_core, a_words, Report::Fill); } },
 			Piece{ "timeline", Timeline::Command },
 			Piece{ "ran", Coverage::Command },
 		};
