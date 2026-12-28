@@ -341,7 +341,7 @@ TEST("Decode: a trampoline is followed to whose code it is (E9, EB, FF 25, mov r
 namespace
 {
 	int  records = 0;
-	void CountRecord(std::uint32_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t) { ++records; }
+	void CountRecord(std::uint32_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t) { ++records; }
 
 	std::atomic<std::uint8_t> recording{ 1 };
 

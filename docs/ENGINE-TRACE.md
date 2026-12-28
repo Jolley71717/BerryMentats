@@ -143,6 +143,40 @@ name only). Only the game's own bytes are ever written, with the same thread sto
 when the stub was made must still be there when the patch is written, or it is refused. Nothing in another module's
 memory or trampoline is changed.
 
+### What other DLLs changed
+
+`enginetrace hooks` reads the game's code as it is in memory and counts, by DLL, the places that now lead out of the
+exe. It changes nothing. These are changes, not faults: script extender plugins work by making them, and several DLLs on
+one place is common and often fine. `enginetrace hooks <dll>` lists that DLL's places (`all` everyone's, `memory` those
+whose owner can't be told), the first few in the reply and all of them in the log, or in `<plugin>-hooks.txt` beside it
+when there are more than 40. The form of its lines (made up, not a recording):
+
+```
+hooks places=3 dlls=1 functions=129016 ms=200; SomeMod.dll functions=1 calls=1 slots=1; ...
++C45150 function -> SomeMod.dll+1200
++1A2C55 call in +1A2B40 -> SomeMod.dll+1300
++24F0098 slot 0x3 of the vtable at +24F0080 -> SomeMod.dll+1400
+```
+
+What it finds:
+
+- **Functions** whose first instructions are a jump out of the exe (`E9`, `FF 25`, `mov rax/r11, imm64; jmp`), for every
+  function the exe's .pdata has.
+- **Calls** and jumps inside functions (`E8`, `E9`, and `FF 15`/`FF 25` through a pointer a hook left) that lead to code
+  outside the exe. The function is decoded from its start to know that an instruction is there. Bytes that look like
+  one and can't be shown to be are counted (`not listed, may be data`). An import, or a function pointer the game looked
+  up itself, is read from the exe's data by the game's own instruction, and is no change.
+- **Slots**: a pointer that leads out of the exe in a vtable (known by the type information before it), or in another
+  constant table where most pointers are still the game's. The import tables are left out.
+
+Each is followed through up to three trampolines to the DLL whose code it is. One that leads to generated code, not just
+a jump, ends there and is listed under `memory no module owns`. This plugin's own places are left out and counted. Where
+a probe is stacked on another hook, that hook is listed.
+
+What it can't see: a hook under another DLL's hook (only the last one put in shows), a changed import table, code
+changed without leading elsewhere (a patched number, a skipped jump), and which function a change is in when .pdata has
+no entry for it (a leaf function: counted as not listed). The game stands still while it runs.
+
 ### How a probe runs
 
 An entry, call or slot stub never wraps the engine's function. It saves every volatile register and the flags, calls
@@ -155,11 +189,74 @@ the stub's place. A wrap's stub then calls the rest with a frame of its own (32 
 keeps rax and xmm0 across its second record, and returns them.
 
 Off, a stub reads one byte (`recording`) and goes straight on. The recorder takes no lock and allocates nothing: its
-counters are relaxed atomics, and the ring is a fixed array of 262,144 rows (8 MB, made at the first `on`). A writer
+counters are relaxed atomics, and the ring is a fixed array of 262,144 rows (12 MB, made at the first `on`). A writer
 claims its slot by compare-exchange, only from an older row, and writes its fields under that claim. A writer that
 finds the slot already claimed, or holding a newer row (it was preempted while the ring went round), gives its row up
 and counts it as `lost`, so no row is ever made of two calls. `clear` starts a new generation, so a write still in
 flight from before it can't land in the cleared ring.
+
+### Timing
+
+`enginetrace time <probe,...>` says how long calls take. A timed probe has a stub of another kind (`src/trace/Stub.h`,
+BuildTimed) that records as the function is entered (a row with extra 0) and again as it returns (extra 1), on the same
+thread. Entry, call and slot probes can all be timed, picked ones too, and a function that starts with another plugin's
+hook (its time is then the hook's and the function's together). `JobList_MainStep`, a wrap, and `f4mp_frame` have both
+rows already and are only read. Any other mark is refused: it is one point in time.
+
+The timed stub makes a frame of its own (328 bytes), copies the caller's shadow space and 16 stack arguments into it,
+and calls the moved instructions from there. So a first instruction such as `mov [rsp+8],rbx`, which a wrap can't have,
+finds what it expects. Every volatile register is kept on the way in and on the way out. The whole stretch has unwind
+data, so an exception goes through it to the game's own handler. Off, it reads one byte as any stub does, and makes no
+frame.
+
+A probe that is in already is switched: its timed stub is written beside the plain one, and the jump (or the call, or
+the slot) is pointed at it with every other thread stopped, as any patch is made. The old stub is left as it is, since a
+thread may still be in it. The switch is made only over the trace's own jump. When another plugin has hooked the same
+place since, it is refused with that reason and the probe stays as it was. `time off` switches back the same way.
+
+While a probe is timed, its two rows carry the probe's usual tag, and its table `extra` (a quest's stage) is not recorded.
+Each call is two rows and counts twice in `calls=` and `main=` of the dump and the 10-second line, as a wrap's always has.
+`between` takes a timed probe as its span.
+
+The reply is made from the ring's rows, a part each for the header, every timed probe and the five slowest frames:
+
+```
+time timed=2 rows=5120 frames=310 dropped=0 lost=0
+Actor_Reset3DRun calls=12 total=30.10ms own=21.40ms avg=2.51ms worst=9.80ms frame=4533 tag=FF000801 unfinished=0 cut=0
+slow frame 4533: 24.10ms from its first row to its last (61 rows), of it Actor_Reset3DRun calls=2 own=12.20ms main=12.20ms
+```
+
+- `own`: the total less the timed calls made inside it, on its thread. What it called that isn't timed is in it.
+- `worst`: the longest call, with the frame it began in and its tag.
+- `unfinished`: entered, with no return in the ring. It was still running, an exception went through it, recording was
+  turned off in between, or it ran too near the end of its stack to be timed. Its time is not guessed.
+- `cut`: a return whose entry the ring no longer has.
+- A slow frame is measured from its first row to its last, of any probe on any thread. That is a weak measure: the frame
+  began before its first row and went on after its last. With few probes on, a slow frame can look short. Its
+  list holds the calls that began in it. `main` is the part on the main thread. Other threads run beside it, so the parts
+  can add up to more than the frame.
+- When the ring dropped or lost rows the reply says so, and the figures are of the calls still whole in it. A lost row can
+  also pair a call wrongly, so ask again over a whole ring before trusting a single `worst`.
+
+What the times hold:
+
+- The clock (QueryPerformanceCounter) goes in steps, 0.1 microseconds on most PCs. A single call shorter than that reads 0 or
+  one step. The average over many is right.
+- The recorder's own work. A function that does nothing reads as the time between the entry's clock and the return's, which
+  holds the ring's write and the copy of the arguments. Every timed call nested in another adds its whole cost to the
+  outer one's time. Both are well under a microsecond, but not small beside a small function. Time a few functions, not
+  the busiest ones.
+
+The unit tests measure it and print it (`COST` lines in the Windows build's log): a call through a plain and through a
+timed stub with recording off, on, and on with the row's clock and caller, and what a timed call of a function that does
+next to nothing reads.
+
+Limits, none of which the trace can see for itself:
+
+- A function with more than 16 stack arguments (20 in all) would read wrong ones. Don't time one.
+- Code that reads its own return address, to see who called it, finds the stub's.
+- Two calls of one function with one tag, the inner one left by an exception: the inner gets the outer's return, and
+  the outer is the one counted as unfinished.
 
 ### Safety
 
@@ -175,7 +272,7 @@ flight from before it can't land in the cleared ring.
   since, a live one that couldn't be stopped, or one stopped inside the instructions being moved means everything is
   resumed and tried again, up to 50 times. A probe a thread keeps standing in is then refused by itself and the rest
   are put in. Between suspend and resume only system calls run.
-- The stubs live in 64 KB of the trace's own, allocated near the game's code. F4SE's trampoline holds only the
+- The stubs live in 256 KB of the trace's own, allocated near the game's code. F4SE's trampoline holds only the
   plugin's frame call (below).
 - Each stub's framed stretches have x64 unwind data (RtlAddFunctionTable). The exception dispatch, debuggers and a
   crash dump's walker step from inside the recorder over the stub to the engine's caller (the unit tests walk one).
@@ -202,12 +299,23 @@ then, on the main thread.
 | `enginetrace on [probe,...\|all]` | puts in the probes not in yet (all with no list), selects them, records. A probe is a built-in one's name, an Address Library ID or a function's name (["Probes picked by ID"](#probes-picked-by-id)), separated by commas or spaces; `all` is the built-in table and the picked ones |
 | `enginetrace off` | stops recording; the counts and rows stay |
 | `enginetrace dump` | one log line per probe, and the ring's rows to `<plugin>.csv` beside the log |
+| `enginetrace report [compare <earlier .json>]` | the recording as a page and as JSON beside the log, alone or beside an earlier one (["The report"](#the-report)) |
+| `enginetrace timeline` | the ring's rows as a timeline, `<plugin>-timeline.json` beside the log (["The timeline"](#the-timeline)) |
 | `enginetrace clear` | every count and row gone |
+| `enginetrace names [on\|off\|<formid>]` | the name and kind behind a form ID, or a `name` column in the dump's CSV (["Form names"](#form-names)) |
 | `enginetrace list` | each probe: name, kind, `id=N +RVA`, `on`/`idle`/`off`/`refused`, why it was refused or whose hook it is stacked on, `ordered`: `Actor_Reset3D entry id=2229913 +C742F0 on ordered; TaskQueue_Drain entry id=2229181 +C45150 on (stacked on f4se_1_11_240.dll's hook)` |
 | `enginetrace only <formid>\|players\|all` | actor probes' calls for one actor, for the players (["The players filter"](#the-players-filter)), or everyone's. Probes whose tag is no actor (quests, job lists) and marks are never filtered |
 | `enginetrace ring <probe,...\|all\|default\|none>` | which probes' calls become ring rows (`default`: the table's `ordered` ones). Busy probes (`JobList_Wait`, 39 callers, many a frame; `Actor_Update`; the movement probes) are counted only: named here, they fill the ring in seconds |
 | `enginetrace order <a> <b> [same]` | over the ring: in each frame (with `same`, each frame and actor) where both ran, whether a's first call came before b's: `order a<b groups= held= broke= onlyA= onlyB= firstBroke= dropped= lost= verdict=` |
-| `enginetrace between <span> <probe,...>` | over the ring: the listed probes' rows inside each of the span probe's spans, entered (extra 0) to returned (extra 1), on the thread that ran the span: `between span spans= inside= concurrent= split= open= stale= threads= onMain= firstInside= firstProbe= dropped= lost= verdict=`. The span is a wrap probe (`JobList_MainStep`, on the JobListManager thread) or `f4mp_frame` (on the main thread) |
+| `enginetrace between <span> <probe,...>` | over the ring: the listed probes' rows inside each of the span probe's spans, entered (extra 0) to returned (extra 1), on the thread that ran the span: `between span spans= inside= concurrent= split= open= stale= threads= onMain= firstInside= firstProbe= dropped= lost= verdict=`. The span is a wrap probe (`JobList_MainStep`, on the JobListManager thread) or `f4mp_frame` (on the main thread), or a probe timed with `time` |
+| `enginetrace time [status]` | how long the timed probes' calls took, over the ring, and the slowest frames (["Timing"](#timing)) |
+| `enginetrace time <probe,...>` | times these probes (names or IDs as `on` takes them): puts them in or switches them, has the ring keep them, and records. `timed= refused=`, the status, and why each refused one was |
+| `enginetrace time off` | the timed probes are plain ones again; the rows stay, and `time` still reads them. `untimed= left=` and the status |
+| `enginetrace hooks [dll\|memory\|all]` | what of the game's code other DLLs have changed, by DLL; with one named, each place (["What other DLLs changed"](#what-other-dlls-changed)) |
+| `enginetrace threads [probe,...]` | which threads ran each probe, and what is unusual in that, worst first (["Threads and callers"](#threads-and-callers)). No list: the probes called so far |
+| `enginetrace threads expect <probe,...> main\|other\|one` | what should hold of a probe's thread: every call that breaks it is counted from then on. `threads expect` alone gives the counts and the verdict, `threads expect clear` forgets them all |
+| `enginetrace ran [start\|action\|again\|stop [all]]` | every function of the game that ran during an action (["Every function that ran"](#every-function-that-ran)) |
+| `enginetrace callers [probe,...]` | who called each probe, by module and call site, most first. No list: the probes with calls in the ring |
 
 `verdict` is what a plan asserts:
 - `pass`: there was evidence (`groups` or `spans` above 0) and the ring is whole (`dropped=0 lost=0`).
@@ -244,13 +352,203 @@ Havok's). `threads` is how many distinct threads called it (`+` past 8).
 every 10 s gives the ring's losses so far and each selected probe's calls:
 `EngineTrace: on at frame N, filter all, dropped=0 lost=0, calls: Actor_Reset3D=3 ...`.
 
-The CSV's columns: `seq,frame,probe,thread,main,tag,extra`. `tag` is the probe's subject (an actor's or a quest's form
+The CSV's columns: `seq,frame,probe,thread,main,tag,extra,us,caller`, and `name` with `names on`. `tag` is the probe's subject (an actor's or a quest's form
 ID, or a pointer's low bits). `extra` is a second number: a quest stage, a bool argument, a wrap's or `f4mp_frame`'s
 0 for begin and 1 for end. A bool or a char argument is read at its own width (its register's low byte), and a stage at
 its 16 bits, because the game's callers set only those bits and leave the rest of the register as it was. To confirm
 the frame grouping `order` uses, look in the CSV: a `JobList_MainStep` pair (on the JobListManager thread) and the
 `f4mp_frame` pair (on the main thread) of one frame should carry the same frame number, or `split` says how often they
 don't.
+
+## The report
+
+`enginetrace report` writes the recording as `<plugin>-report.html`, a page to read, and `<plugin>-report.json`, the same
+facts for a script or an AI, both beside the log. `enginetrace report compare <earlier .json>` puts an earlier report's
+figures beside this one's, in both files. The file is one beside the log, named without a folder; spaces are fine. Each
+report takes the place of the last, so give one you want to compare with later a name of its own. `report compare
+<plugin>-report.json` compares with the last one before writing over it.
+
+Turn recording `off` first, and `clear` before the scene: the counts go from the last `clear`, and a pause in between
+counts as frames in which nothing was called.
+
+- The page is plain HTML with its style in it: no script, nothing loaded, light or dark as the system is. Everything
+  from the game or a file is escaped.
+- It says how many frames were counted, how long the rows held last, what the ring dropped or lost, and for each probe
+  its calls, calls a frame, share off the main thread, threads, and its busiest 12 threads and callers. The last 300 rows
+  follow. The counts are of every call; threads' rows, callers and last rows are of the rows the ring still held.
+- The counts have no clock of their own. Calls a second are given only when the rows held reach over 95% of the frames
+  counted, and come from the frames a second the rows show. Otherwise there are only calls a frame.
+- A wrap probe and `f4mp_frame` are counted twice a call, as it begins and as it ends, as in the dump's `calls=`.
+- What the other pieces know is in it too: how long timed probes took, the thread flags, every place other DLLs changed,
+  and after `names on` what the form IDs in the last rows are. Finding the changed places makes the game stand still for a
+  moment. A crash isn't in it: that is in `<plugin>-crash.txt`.
+- Beside an earlier recording, `Change` is the calls a frame now as a multiple of the earlier. The biggest change comes
+  first, whichever way it went (and the average time's, where both were timed). A probe with fewer than 20 calls in both
+  comes last. One that was off or refused in one of the two is listed as recorded only in the other, not as called 0 times.
+
+The JSON has `kind` (`enginetrace-report`) and `format` (1), then the recording's own figures, `probes` and `lastRows`,
+and `comparison` when there was one. The sections `times`, `threadFlags`, `crash`, `hooks` and `formNames` are there when
+their piece filled them. A tag is eight hex digits, as in the CSV; times are in microseconds (`us`). A reader should pass
+over a key it doesn't know; a change to what a key means takes a new `format`. `src/trace/Report.h` names every key.
+A file that is no JSON, no report or another format is answered with an error line that names the line or the key, and
+nothing is written.
+
+## Threads and callers
+
+A hook written for the main thread does nothing, or harm, in a function the game runs from a job thread. `threads` shows
+where that can happen (the figures here are made up):
+
+```
+threads probes=2 flags=2 dropped=0 lost=0
+FLAG TaskQueue_Drain: f4se_1_11_240.dll's hook is on it, and 90 of 100 calls are off the main thread
+FLAG Actor_Reset3D: runs off the main thread in 2 of 12 calls
+TaskQueue_Drain calls=100: thread 4412=90 (90.0%), main=10 (10.0%)
+Actor_Reset3D calls=12: main=10 (83.3%), thread 5120=2 (16.7%)
+```
+
+The flags, worst first:
+- calls that broke what `threads expect` said;
+- another DLL's hook is on the function and it runs off the main thread. Only a hook that was there when the probe went
+  in is known;
+- two threads were inside at once. Only for a probe that records returns too (a wrap, or one put in by `time`), and only
+  over calls whose entry and return are both in the ring;
+- mostly one thread (90% of the calls or more), sometimes another;
+- several threads ran it in the same frame, for a probe with no returns. That is weaker: they may have taken turns;
+- it runs off the main thread, when no flag above has said so.
+
+A flag is what is unusual, not a fault: much of the game runs off the main thread by design. The calls by thread are
+counted as they come, whether or not the probe's calls go to the ring, and a call and its return count once (the dump's
+`calls=` counts a wrap's two rows). Eight threads beside the main one are counted by name, the rest together as
+`more threads`. What ran together is read from the ring, so rows it dropped or lost can hide some, and the reply says so.
+
+`threads expect <probe,...> main|other|one` says what should hold: the main thread only, never the main thread, or a
+single thread, whichever comes first. Counting starts from there, and `clear` starts it again. Each probe's first break
+gets a line in the log on the next frame, and the first four are kept:
+
+```
+threads expect
+Actor_Reset3D expect=main calls=12 broke=2
+Actor_Reset3D broke it in frame 4501 on thread 5120 from +C4E1A9, 812.4 ms in
+Actor_Reset3D broke it in frame 4519 on thread 5120 from +C4E1A9, 1112.0 ms in
+verdict=fail
+```
+
+`verdict` is `fail` when any call broke an expectation, `pass` when every probe named was called and none did, `empty`
+when one of them was never called. The ring has no part in it, so it is never `unproven`. Calls the `only` filter leaves
+out are neither counted nor judged.
+
+`callers` says who called, from the ring's rows:
+
+```
+callers probes=1 dropped=0 lost=0
+Actor_Reset3D calls=12 callers=2
+Actor_Reset3D from the game: 10 (83.3%) main=10 other=0
+- +C7A215 in Actor::Example (+C7A100): 10 (83.3%) main=10 other=0
+Actor_Reset3D from SomeMod.dll: 2 (16.7%) main=0 other=2
+- SomeMod.dll+1A2B: 2 (16.7%) main=0 other=2
+```
+
+An address is the one the call returns to, just after it. In the game the function it is in follows, by the exe's .pdata,
+with CommonLib's name when its ID has one; a leaf function has no .pdata entry and isn't named. Each module lists its
+eight busiest call sites, then `and N more`. Where a function was reached by a jump (a tail call), the caller is
+the last function that made a call. `a trampoline` is code in no module: another plugin's hook most often, whose it is
+can't be told from the address. A call probe watches one call, so its caller is always the same and the reply says that
+instead. Marks and a wrap's returns have no caller. When the ring dropped or lost rows, the counts are of the rows left.
+
+## Form names
+
+`enginetrace names <formid>` says what a form ID is: its record type, display name, editor ID and the plugin it is from,
+and for a placed reference also its base form.
+
+```
+enginetrace names 19FD9
+00019FD9: NPC_ Preston Garvey from Fallout4.esm
+```
+
+`enginetrace names on` gives the dump's CSV a last column, `name`, with the same text for each row whose tag is a form ID
+(quoted when it holds a comma or a quote; empty for a tag that is a number or a pointer). `names off` takes it away.
+
+- Forms are looked up on the main thread when the command or the dump runs, never as a call is recorded. A form gone by
+  then has no name, and an ID the game has used again since names the newer form.
+- The game keeps the editor ID of few kinds (quests, keywords, races, worlds, cells, globals, idles). The name is the
+  form's own in the game's language, not a renamed item's or a placed reference's.
+- The player character is always "the player": the name typed for it is private. A co-op mod that writes a
+  friend's name into an NPC's own record would show it, so look before sharing a dump from a co-op game. F4Multiplayer
+  doesn't.
+- Fallout 4 only so far. In Skyrim nothing is known of a form yet, and the column stays empty.
+
+## Every function that ran
+
+A probe needs a function's name. `ran` needs none: it gives every function of the game that ran during an action, each
+once, in the order of their first calls, as raw rows for a script, a person or an AI to work from.
+
+```
+enginetrace ran start     (let the game idle for a while: what always runs gets out of the way)
+enginetrace ran action    (now do the thing: open the door, fire the gun)
+enginetrace ran stop      (the file holds only what the action added)
+```
+
+| | |
+|---|---|
+| `ran start` | marks every function and forgets the last run. What runs from here is the background |
+| `ran action` | what has run so far is background, what runs from now on is the action. Again later: the action so far becomes background too, and the next step begins |
+| `ran again` | the action once more: its functions are marked again and its rows forgotten, the background stays left out. After `ran stop` too |
+| `ran stop` | takes every mark out and writes `<plugin>-ran.csv` beside the log: the action's rows, or the background's when there was no action |
+| `ran stop all` | the same with both. After a `ran stop` it writes the file again, from the same run |
+| `ran` | the counts |
+
+Each reply is one line of counts (the figures here are made up):
+
+```
+ran marks=in phase=action functions=129016 notWatched=12 notRun=97810 background=31020 action=174
+```
+
+`notRun` is how many marked functions haven't been called. The file's columns are
+`order,us,frame,thread,main,id,rva,name,caller,phase` (rows made up too):
+
+```
+31021,48211934,9120,7244,1,2229913,+C742F0,Actor::Reset3D,+C7A215,action
+31022,48211951,9120,7244,1,2230341,+CA2550,,+C7440B,action
+31023,48212007,9120,9312,0,,+1688510,,SomeMod.dll+1A2B,action
+```
+
+`order` counts from the first function after `ran start`. `us` is microseconds since then. `id` is the Address Library's, `name` the
+one CommonLib or the local names file has, and both are empty where there is none. `caller` is where the call returns
+to, as in `callers`. `phase` is `background` or `action`. Two threads' first calls within a microsecond may be a row
+out of order by `us`. The background holds only what happened to run while idling, so a longer idle leaves less noise in
+the action. Closing the console runs functions of its own, so open and close it once while idling.
+
+How it works. The first byte of every function is replaced by an int3. The first call of it raises an exception, which the
+plugin's handler answers: it puts the byte back, writes the note and lets the call go on. After that the function runs as
+it always did. The arguments, the registers and the stack are untouched. The marks go in and come out with the
+game's other threads stopped, like a probe's jump. A start with a hook on it, a probe's or another plugin's, is marked too:
+the byte put back is the hook's own.
+
+What isn't in the list:
+- a function without unwind data. The exe's .pdata names the functions, and it has no entry for one that calls nothing and
+  keeps nothing on the stack (a getter, say). Many of the smallest are like that;
+- a second call. A row says that a function ran and who called it first, not how often: that is a probe's work;
+- a function entered before the marks went in and still running, until it is called again;
+- the exe's own exception handlers, a place with an int3 already on it, and a start another DLL wrote over while it was
+  marked. The log lists each of these by address.
+
+A piece of a C++ `catch` or `__finally` block has an entry of its own in .pdata and is listed as a function, most often with
+no ID.
+
+While the marks are in:
+- Don't load or switch on a plugin that hooks the game late. It would copy an int3 into its trampoline as the function's
+  first byte, and the game would crash there at the next call. For the same reason `ran start` is refused until the
+  game's data is loaded, and `on`, `time`, `hooks` and `report` are refused until `ran stop`.
+- The first calls after `ran start` come all at once, so expect a hitch, and a smaller one at each new thing. An
+  exception cost about 2 microseconds in the unit tests (130,000 marks, a quarter of a second in all, with no game around
+  them).
+- A debugger would stop at every mark: `ran start` is refused when one is attached. Don't attach one after.
+- A crash logger's handler that gets in line before the plugin's sees each mark first, and may write a report for it.
+  `ran start` puts the plugin's first in line, so only one added later can.
+- A crash report's bytes of the game's code may show `CC` at a function's start.
+- An exception needs a few KB of stack, more than a call. A thread that close to the end of its stack would end the game.
+
+If the game quits normally with the marks in, they are taken out, but no file is written: `ran stop` first.
 
 ## The ini
 
@@ -285,6 +583,50 @@ nothing else). `MarkId` numbers are fixed (frame 1, disable 2, queued reset 3, d
 F4Multiplayer's today; a new mark takes the next number.
 
 A mark is recorded only while recording is on and only if `enginetrace on` named it (or `all`), like any probe.
+
+### Marks from a script
+
+In Fallout 4 a Papyrus script puts a named mark among the rows with the game's own `Debug.Trace`. It needs no file of
+the plugin's to compile or to run, and does nothing when the plugin isn't there:
+
+```
+Debug.Trace("BM: my quest starts")
+```
+
+The text must begin with `BM:`. The probe is `papyrus_mark` (Papyrus's native `Debug.Trace`, +111CFB0, ID 2252351), in
+`all` like any other, or named: `enginetrace on papyrus_mark,TESQuest_SetStage`. Only marks leave rows and counts, not
+the other traces. The CSV's probe column and the timeline show the text (`BM: my quest starts`; in the CSV a comma
+becomes `;` and a double quote `'`), the row's `tag` is the name's number, and the dump has a line for each name:
+`EngineTrace: papyrus_mark rows=2 BM: my quest starts`.
+
+- The game's Papyrus log may be off, as it is by default. The function tests `bEnableTrace` itself, after the place the
+  probe is in. With the log on, the line is in it as well.
+- The script must keep the call. The game's `Debug` script is marked `DebugOnly`, so a script compiled with the
+  compiler's release option (`-r`) has no `Debug.Trace` in it, and no mark.
+- The row is made as the function is called, on the thread that runs the script. The game lets `Debug.Trace` run from its
+  script tasklets, so that may be any thread, and it may be another one next time.
+- A name is cut to 48 bytes, without control characters. The first 1024 different names are kept until the game quits,
+  and later ones all show as `BM: (no room: over 1024 names)`. So keep numbers that change out of the name.
+- The game keeps one spelling of texts that differ only in case, so a mark can show in the case another script used.
+
+Skyrim's table has no such probe yet.
+
+## The timeline
+
+`enginetrace timeline` writes the ring's rows to `<plugin>-timeline.json` beside the log, in the Trace Event format. Open
+<https://ui.perfetto.dev> in a browser and drop the file on the page (or "Open trace file"), or load it in Chrome's
+`chrome://tracing`. The plugin sends nothing anywhere.
+
+- A track for each thread, the main one named `main`, the others by number, and one named `frames` with a slice from each
+  drawn frame's first row to the next one's.
+- A call whose entry and return were both recorded (a wrap, a timed probe, `f4mp_frame`) is a slice. Any other call is a
+  moment. Marks are moments across the whole height (`thread` in their details says whose).
+- A click shows the row's `frame`, `tag`, `extra` and `caller`. Times are microseconds since the first row.
+- An entry whose return isn't in the rows is a moment that says so (`"return":"not in the rows"`), and so is a return with
+  no entry. The reply counts them: `noEnd=` and `noBegin=`.
+- When the ring dropped or lost rows, the reply says how many, and so do a mark at the start and the file's `otherData`.
+- Only rows are drawn. A probe that is counted and not in the ring (`enginetrace ring`) isn't there.
+- The reply gives the file's size. A full ring (262,144 rows) is about 35 MB and takes the game a moment to write.
 
 ## In a rig plan
 
@@ -334,7 +676,7 @@ corruption and the like), the handler writes one line to the log before the game
 logger's unless that one put its own vectored handler first in line after this plugin loaded:
 
 ```
-[09:05:07.042] [ 812 ] [W] EngineTrace: exception C0000005 at +C45150 in the game's exe, thread 812 (main), frame 4521, recording on, ring rows 1200 dropped 3 (first chance: the game crashes unless a handler takes it)
+[09:05:07.042] [ 812 ] [W] EngineTrace: exception C0000005 at +C45150 in the game's exe, thread 812 (main), frame 4521, recording on, ring rows 1200 dropped 3, what led up to it in <plugin>-crash.txt (first chance: the game crashes unless a handler takes it)
 ```
 
 The place is a +RVA in the game's exe, in the probes' stubs, or in the plugin's DLL, or an address elsewhere. The time
@@ -342,7 +684,7 @@ stamp is laid out as the log's other lines, so a view of the log's last seconds 
 
 - It is safe in a crashing process. It writes through a handle to the log of its own, opened at load (appends from it
   and from spdlog don't overwrite each other). It takes no lock (spdlog's may be held by the thread that faulted),
-  allocates nothing and formats with `std::to_chars` into a buffer on the stack. One thread writes at a time, and a
+  allocates nothing and formats with `std::to_chars` into a buffer made before. One thread writes at a time, and a
   fault inside the handler doesn't write again. A stack overflow gets no line: the handler would run on the thread that
   overflowed, with only the guard page's slack left, and a second overflow there would end the game before a crash
   logger could write its report.
@@ -350,7 +692,37 @@ stamp is laid out as the log's other lines, so a view of the log's last seconds 
   own `__try`, the trace's form ID read). The line says "first chance", and each faulting address gets one line, then
   past 32 addresses one line a second at most, so a fault the game catches over and over doesn't fill the log.
 - A fast fail (`__fastfail`) ends the process without any exception handler, and so without a line.
-- It isn't the crash flight recorder of the roadmap: it says where and when, not the calls before.
+
+### What led up to it
+
+With each such line, `<plugin>-crash.txt` beside the log gets that line again and what came before the fault:
+
+```
+The last 40 recorded calls before it, oldest first:
+  12.408 ms before  main  frame 4520  Actor_Reset3D  tag 00019FD9  extra 0  from +CA2601
+  0.031 ms before  thread 9120  frame 4521  JobList_MainStep  tag 00000000  extra 0  from SomeMod.dll+1A2B
+The last 15 on the thread that faulted, oldest first:
+  ...
+Code addresses on the faulting thread's stack, newest first (a scan, not a call stack: some may be left from calls that had returned):
+  +C74310
+  SomeMod.dll+1A2B
+  stub+140
+```
+
+`from` and the stack name whose code it is: `+RVA` in the game, a DLL's name, `stub+` in a probe's stub, or `?` and the
+address where no listed module is.
+
+- Only calls in the ring are there, so of ordered probes (`enginetrace ring`), and only while recording was on. With
+  recording off the file says so and still has the stack.
+- The stack part is a scan of the thread's last 64 KB for addresses in a module's code with a call right before them. It
+  isn't an unwind, which takes locks the faulting thread may hold and faults on a damaged stack. So an address can be left
+  over from a call that had returned, and the same goes for its place in the list.
+- A DLL loaded since the modules were last listed (at load, at the first frame, at `enginetrace on`, every 10 seconds of
+  recording, and at a dump) shows as `?` in the calls and is left out of the stack.
+- The first 8 faults of a game keep their part of the file. After them each new one is written over the last, so the file
+  stays small and the newest is always in it. The first fault of the next game replaces the file's text.
+- A fault that is caught is in it as a crash is: the last part of the file is the one to read after a crash. A crash at an
+  address that faulted earlier in the same game, and was caught then, gets no second line or part.
 
 ## In Skyrim
 
@@ -376,6 +748,7 @@ stamp is laid out as the log's other lines, so a view of the log's last seconds 
   has no spans to judge. Examples elsewhere on this page that use them are Fallout 4's.
 - 90,561 of 1.7.104's 93,770 functions plan when picked by ID; nearly all the rest have a branch among their first bytes.
   The shipped names are the 1007 functions CommonLibSSE-NG calls by ID.
+- No marks from a script: the place of Skyrim's native `Debug.Trace` has not been read, so the table has no `papyrus_mark`.
 - The frame call: Main::Update +658870 (ID 36564) runs once a frame on the main thread, and at +659311 (+0xAA1) calls
   +90A2D0 (ID 442673), which runs the console's queued lines. That call goes through the plugin.
 - The console command takes the place of `GameComment` (or `BetaComment`), as in Fallout 4: their execute functions,

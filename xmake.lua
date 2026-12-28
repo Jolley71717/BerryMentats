@@ -89,13 +89,14 @@ target("Zydis")
 target_end()
 
 -- the trace core's game-free half that needs a decoder (src/trace/Decode.cpp): what a probe picked by ID may move, and
--- whose hook a probe stacks on. Built on every platform for the unit tests.
+-- whose hook a probe stacks on; and the scan for what other DLLs changed (Hooks.cpp). Built on every platform for the
+-- unit tests. The game's folder is there for its probe table's header alone.
 target("TraceDecode")
     set_kind("static")
     add_deps("Zydis")
     analyze()
-    add_files("src/trace/Decode.cpp")
-    add_includedirs("src", { public = true })
+    add_files("src/trace/Decode.cpp", "src/trace/Hooks.cpp")
+    add_includedirs("src", "src/" .. GAME, { public = true })
 target_end()
 
 if is_plat("windows") then
@@ -105,7 +106,7 @@ target("TraceCore")
     set_kind("static")
     add_deps(SKYRIM and "commonlibsse-ng" or "commonlibf4", "TraceDecode")
     analyze()
-    add_files("src/trace/Trace.cpp", "src/" .. GAME .. "/Game.cpp")
+    add_files("src/trace/*.cpp|Decode.cpp|Hooks.cpp", "src/" .. GAME .. "/Game.cpp")
     add_headerfiles("src/trace/**.h", "src/" .. GAME .. "/game/**.h")
     add_includedirs("src", "src/" .. GAME, { public = true })  -- its headers as trace/X.h, the game's own as game/X.h
 target_end()
@@ -143,14 +144,24 @@ target(NAME)
 target_end()
 end
 
+-- the timing tests, part of UnitTests but optimized, unlike the rest: one prints what the recorder costs, as the plugin's own
+-- build has it. A target of its own, without the precompiled header (MSVC ignores /O2 where the header had none).
+target("TimingTests")
+    set_kind("object")
+    analyze()
+    add_files("tests/TimingTests.cpp")
+    set_optimize("faster")
+    add_includedirs("src", "src/" .. GAME, "tests")
+target_end()
+
 -- unit tests for the trace core's game-free headers and the plugin's text handling (no game needed). Built by a plain
 -- `xmake build`, so whatever runs the tests after a build never runs an old binary. The exit code is the number of
 -- failed tests.
 target("UnitTests")
     set_kind("binary")
-    add_deps("TraceDecode")
+    add_deps("TraceDecode", "TimingTests")
     analyze()
-    add_files("tests/*.cpp", "tests/" .. GAME .. "/**.cpp")
+    add_files("tests/*.cpp|TimingTests.cpp", "tests/" .. GAME .. "/**.cpp")
     add_headerfiles("tests/*.h", "tests/" .. GAME .. "/**.h")
     set_optimize("none")
     set_pcxxheader("tests/pch.h")

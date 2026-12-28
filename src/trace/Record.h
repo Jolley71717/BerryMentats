@@ -33,7 +33,7 @@ namespace Trace
 	inline constexpr std::uint32_t NO_FRAME = 0xFFFFFFFF;
 	inline constexpr std::size_t   THREAD_SLOTS = 8;   // distinct threads named per probe; more is said as "+"
 	inline constexpr std::size_t   PLAYER_SLOTS = 16;  // the `players` filter's form IDs
-	inline constexpr std::size_t   RING_SIZE = std::size_t{ 1 } << 18;  // rows, a power of two (8 MB, made at the first `on`): over a minute of the default ordered probes
+	inline constexpr std::size_t   RING_SIZE = std::size_t{ 1 } << 18;  // rows, a power of two (12 MB, made at the first `on`): over a minute of the default ordered probes
 
 	// A probe's figures as read at one moment.
 	struct Stats
@@ -58,6 +58,8 @@ namespace Trace
 		std::uint32_t extra = 0;
 		std::uint16_t probe = 0;
 		bool          main = false;
+		std::uint64_t time = 0;    // QueryPerformanceCounter as the call came (0: not known, a test's row)
+		std::uint64_t caller = 0;  // the return address the probed code was entered with (0: a mark, a wrap's return)
 	};
 
 	// Which actors' calls are kept: everyone's, one actor's, or the players' (the host's list). Probes whose tag
@@ -136,7 +138,8 @@ namespace Trace
 		[[nodiscard]] std::size_t Capacity() const { return mask + 1; }
 		[[nodiscard]] std::uint64_t Written() const { return Number(head.load(std::memory_order_relaxed)); }
 
-		void Push(std::uint16_t a_probe, std::uint32_t a_frame, std::uint32_t a_thread, bool a_main, std::uint32_t a_tag, std::uint32_t a_extra)
+		void Push(std::uint16_t a_probe, std::uint32_t a_frame, std::uint32_t a_thread, bool a_main, std::uint32_t a_tag, std::uint32_t a_extra,
+			std::uint64_t a_time = 0, std::uint64_t a_caller = 0)
 		{
 			// The row's number and the clear's generation come together: a writer that took its number before a `clear`
 			// can't write into the cleared ring as if it were new.
@@ -164,6 +167,8 @@ namespace Trace
 			s.thread.store(a_thread, std::memory_order_relaxed);
 			s.tag.store(a_tag, std::memory_order_relaxed);
 			s.extra.store(a_extra, std::memory_order_relaxed);
+			s.time.store(a_time, std::memory_order_relaxed);
+			s.caller.store(a_caller, std::memory_order_relaxed);
 			s.probe.store(static_cast<std::uint32_t>(a_probe) | (a_main ? 0x10000u : 0u), std::memory_order_relaxed);
 			s.seq.store(mine, std::memory_order_release);
 		}
@@ -180,28 +185,38 @@ namespace Trace
 			std::uint64_t    skipped = 0;
 			out.reserve(static_cast<std::size_t>(end - begin));
 			for (auto n = begin; n < end; ++n) {
-				const auto& s = slots[n & mask];
-				const auto  want = gen | (n + 1);
-				if (s.seq.load(std::memory_order_acquire) != want) {
+				Row row;
+				if (ReadSlot(n, gen, row)) {
+					out.push_back(row);
+				} else {
 					++skipped;
-					continue;
 				}
-				Row row{ .seq = n, .frame = s.frame.load(std::memory_order_relaxed), .thread = s.thread.load(std::memory_order_relaxed),
-					.tag = s.tag.load(std::memory_order_relaxed), .extra = s.extra.load(std::memory_order_relaxed) };
-				const auto probe = s.probe.load(std::memory_order_relaxed);
-				std::atomic_thread_fence(std::memory_order_acquire);
-				if (s.seq.load(std::memory_order_relaxed) != want) {
-					++skipped;
-					continue;
-				}
-				row.probe = static_cast<std::uint16_t>(probe & 0xFFFF);
-				row.main = (probe & 0x10000) != 0;
-				out.push_back(row);
 			}
 			if (a_skipped) {
 				*a_skipped = skipped;
 			}
 			return out;
+		}
+
+		// The same rows newest first, one by one to a_each until it returns false or a_most were looked at; how many were
+		// left out. In place, with no lock and no allocation: what the crash writer reads by (CrashTail.h).
+		template <class Each>
+		std::uint64_t Newest(std::uint64_t a_most, Each&& a_each) const noexcept
+		{
+			const auto    top = head.load(std::memory_order_acquire);
+			const auto    gen = top & GENERATION;
+			const auto    end = Number(top);
+			const auto    most = (std::min)({ a_most, end, static_cast<std::uint64_t>(Capacity()) });
+			std::uint64_t skipped = 0;
+			for (std::uint64_t i = 1; i <= most; ++i) {
+				Row row;
+				if (!ReadSlot(end - i, gen, row)) {
+					++skipped;
+				} else if (!a_each(row)) {
+					break;
+				}
+			}
+			return skipped;
 		}
 
 		// Rows a writer gave up (the slot claimed by another writer, or already holding a newer row: it was preempted while
@@ -239,7 +254,31 @@ namespace Trace
 			std::atomic<std::uint32_t> tag{ 0 };
 			std::atomic<std::uint32_t> extra{ 0 };
 			std::atomic<std::uint32_t> probe{ 0 };  // the probe, and 0x10000 for the main thread
+			std::atomic<std::uint64_t> time{ 0 };
+			std::atomic<std::uint64_t> caller{ 0 };
 		};
+
+		// Row a_n of generation a_gen, whole, or false.
+		bool ReadSlot(std::uint64_t a_n, std::uint64_t a_gen, Row& a_row) const noexcept
+		{
+			const auto& s = slots[a_n & mask];
+			const auto  want = a_gen | (a_n + 1);
+			if (s.seq.load(std::memory_order_acquire) != want) {
+				return false;
+			}
+			a_row = { .seq = a_n, .frame = s.frame.load(std::memory_order_relaxed), .thread = s.thread.load(std::memory_order_relaxed),
+				.tag = s.tag.load(std::memory_order_relaxed), .extra = s.extra.load(std::memory_order_relaxed) };
+			a_row.time = s.time.load(std::memory_order_relaxed);
+			a_row.caller = s.caller.load(std::memory_order_relaxed);
+			const auto probe = s.probe.load(std::memory_order_relaxed);
+			std::atomic_thread_fence(std::memory_order_acquire);
+			if (s.seq.load(std::memory_order_relaxed) != want) {
+				return false;
+			}
+			a_row.probe = static_cast<std::uint16_t>(probe & 0xFFFF);
+			a_row.main = (probe & 0x10000) != 0;
+			return true;
+		}
 
 		std::unique_ptr<Slot[]>    slots;
 		std::size_t                mask;
@@ -281,7 +320,7 @@ namespace Trace
 			}
 		}
 
-		// The ring, made the first time tracing is turned on (8 MB a plugin that never traces doesn't hold). Main thread,
+		// The ring, made the first time tracing is turned on (12 MB a plugin that never traces doesn't hold). Main thread,
 		// before any probe can record.
 		void MakeRing(std::size_t a_size = RING_SIZE)
 		{
@@ -297,7 +336,8 @@ namespace Trace
 		[[nodiscard]] bool Ordered(std::size_t a_probe) const { return ordered[a_probe].load(std::memory_order_relaxed); }
 
 		// One call of a probe. Any thread; no lock, no allocation.
-		void Record(std::size_t a_probe, std::uint32_t a_frame, std::uint32_t a_thread, bool a_main, std::uint32_t a_tag, std::uint32_t a_extra)
+		void Record(std::size_t a_probe, std::uint32_t a_frame, std::uint32_t a_thread, bool a_main, std::uint32_t a_tag, std::uint32_t a_extra,
+			std::uint64_t a_time = 0, std::uint64_t a_caller = 0)
 		{
 			if (a_probe >= Probes::CAPACITY || on.load(std::memory_order_relaxed) == 0 || !selected[a_probe].load(std::memory_order_relaxed)) {
 				return;
@@ -317,7 +357,7 @@ namespace Trace
 			NoteThread(c, a_thread);
 			if (ordered[a_probe].load(std::memory_order_relaxed)) {
 				if (const auto r = ring.load(std::memory_order_acquire)) {
-					r->Push(static_cast<std::uint16_t>(a_probe), a_frame, a_thread, a_main, a_tag, a_extra);
+					r->Push(static_cast<std::uint16_t>(a_probe), a_frame, a_thread, a_main, a_tag, a_extra, a_time, a_caller);
 				}
 			}
 		}
@@ -424,13 +464,33 @@ namespace Trace
 			a_stats.threads, a_stats.moreThreads ? "+" : "", frames, a_stats.filtered, a_ringRows);
 	}
 
-	inline constexpr std::string_view CSV_HEADER = "seq,frame,probe,thread,main,tag,extra";
+	inline constexpr std::string_view CSV_HEADER = "seq,frame,probe,thread,main,tag,extra,us,caller";
 
-	// A ring row as a line of the rows file; a_name is its probe's (the built-in table's or a picked one's).
-	inline std::string CsvRow(const Row& a_row, std::string_view a_name)
+	// The column `names on` adds, last (FormNames.h): what the row's tag is.
+	inline constexpr std::string_view CSV_NAME_COLUMN = ",name";
+
+	// A field that may hold anything, as CSV has it: quoted when it holds a comma, a quote or a line's end.
+	inline std::string CsvField(std::string_view a_text)
+	{
+		if (a_text.find_first_of(",\"\r\n") == std::string_view::npos) {
+			return std::string{ a_text };
+		}
+		std::string out{ '"' };
+		for (const auto c : a_text) {
+			out += c;
+			if (c == '"') {
+				out += c;
+			}
+		}
+		return out + '"';
+	}
+
+	// A ring row as a line of the rows file; a_name is its probe's (the built-in table's or a picked one's), a_us the
+	// microseconds since the file's first row, a_caller where the call came from (Modules.h's Describe; empty: not known).
+	inline std::string CsvRow(const Row& a_row, std::string_view a_name, std::uint64_t a_us = 0, std::string_view a_caller = {})
 	{
 		const auto name = a_name.empty() ? std::string_view{ "?" } : a_name;
-		return std::format("{},{},{},{},{},{:08X},{}", a_row.seq, a_row.frame, name, a_row.thread, a_row.main ? 1 : 0, a_row.tag, a_row.extra);
+		return std::format("{},{},{},{},{},{:08X},{},{},{}", a_row.seq, a_row.frame, name, a_row.thread, a_row.main ? 1 : 0, a_row.tag, a_row.extra, a_us, a_caller);
 	}
 
 	// A row of a built-in probe (the table's name; "?" for any other).

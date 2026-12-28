@@ -87,6 +87,8 @@ namespace Trace
 
 		std::uint32_t FormId(std::uint64_t a_form) { return reinterpret_cast<const RE::TESForm*>(a_form)->GetFormID(); }
 
+		const char* ScriptText(std::uint64_t a_string) { return reinterpret_cast<const RE::BSFixedString*>(a_string)->c_str(); }
+
 		// Offset2ID reads the library CommonLibSSE-NG has loaded already, sorted by offset; here by ID.
 		std::optional<std::uint32_t> OffsetOf(std::uint32_t a_id)
 		{
@@ -108,5 +110,24 @@ namespace Trace
 		}
 
 		std::optional<std::uint32_t> BuiltInOffset(std::uint32_t a_id) { return OffsetOf(a_id); }
+
+		// Offset2ID is sorted by offset.
+		std::optional<std::uint32_t> IdAt(std::uint32_t a_offset)
+		{
+			static const REL::Offset2ID offsets;
+			const auto end = offsets.end();
+			const auto at = std::lower_bound(offsets.begin(), end, std::uint64_t{ a_offset }, [](const auto& a_entry, std::uint64_t a_wanted) { return a_entry.offset < a_wanted; });
+			std::optional<std::uint32_t> lowest;
+			for (auto same = at; same != end && same->offset == a_offset; ++same) {
+				if (same->id <= UINT32_MAX && (!lowest || same->id < *lowest)) {
+					lowest = static_cast<std::uint32_t>(same->id);
+				}
+			}
+			return lowest;
+		}
+
+		// Not written for Skyrim yet: no form is known, so names stay empty and `enginetrace names <formid>` says so. What each
+		// field is to hold is in trace/Game.h, and src/fallout4/Game.cpp has the other game's.
+		std::optional<FormInfo> Describe(std::uint32_t) { return std::nullopt; }
 	}
 }

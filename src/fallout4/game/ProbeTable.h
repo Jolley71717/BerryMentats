@@ -83,6 +83,13 @@ namespace Trace::Probes
 	//   as it begins and 1 as it ends); f4mp_disable, a stand-in or a copy it disables; f4mp_reset3d_queued, a 3D rebuild
 	//   it queues. So a plan can check, with `enginetrace between JobList_MainStep`, whether its main-thread work runs
 	//   while the job lists do (`concurrent`): never nested in the step, which runs on the JobListManager thread.
+	// - papyrus_mark +111CFB0 (2252351): Papyrus's native Debug.Trace: (VM, stack id, no self, the text's BSFixedString const&
+	//   in r9, severity on the stack). +111D3F0 (2252355) gives it to the VM under "Debug" and "Trace" (+111E896), and
+	//   makes it callable from tasklets (+111E90E: slot 0x1D with true), so the interpreter (+2124780, 2315231) calls it at
+	//   once on whichever thread runs the script, main or not. The function itself tests bEnableTrace:Papyrus (+2F3BE18,
+	//   off by default) at +111CFBD, after the moved bytes, and nothing on the way to it does (the native call +21012A0,
+	//   2314780): the probe sees the text with the game's Papyrus log off. mov [rsp+8],rsi; no jump lands inside it.
+	//   Only a text that begins "BM:" leaves a row (PapyrusMarks.h); its tag is the text's number.
 	inline constexpr std::array PROBES{
 		Entry("Actor_Reset3D", 2229913, 0xC742F0, { 0x48, 0x89, 0x5C, 0x24, 0x08 }, RCX_FORM, RDX_BYTE, true, true, "an actor's 3D reset asked for (runs it or queues it)"),
 		Entry("Actor_Reset3DRun", 2230341, 0xCA2550, { 0x48, 0x89, 0x5C, 0x24, 0x18 }, RCX_FORM, RDX_BYTE, true, true, "an actor's 3D reset run (at once or from the task queue)"),
@@ -110,6 +117,7 @@ namespace Trace::Probes
 		Entry("Pump_C3A010", 2228984, 0xC3A010, { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x60 }, NONE, NONE, false, false, "the engine pumps window messages (+C3A010)"),
 		Entry("Pump_C3B030", 2228998, 0xC3B030, { 0x48, 0x83, 0xEC, 0x68, 0x45, 0x33, 0xC9 }, NONE, NONE, false, false, "the engine pumps window messages (+C3B030)"),
 		Entry("Pump_C42470", 2229119, 0xC42470, { 0x48, 0x83, 0xEC, 0x68, 0x48, 0x8B, 0x05, 0xD5, 0xAC, 0x69, 0x02 }, NONE, NONE, false, false, "the engine pumps window messages (+C42470)", 7),
+		Entry("papyrus_mark", 2252351, 0x111CFB0, { 0x48, 0x89, 0x74, 0x24, 0x08 }, NONE, NONE, false, true, "a script's Debug.Trace(\"BM: name\") (tag: the name's number)"),
 		Mark("f4mp_frame", MarkId::kFrame, false, "F4Multiplayer's frame work on the main thread (extra 0: begins, 1: ends)"),
 		Mark("f4mp_disable", MarkId::kDisable, true, "a stand-in or a copy disabled by F4Multiplayer"),
 		Mark("f4mp_reset3d_queued", MarkId::kReset3DQueued, true, "a 3D rebuild queued by F4Multiplayer"),

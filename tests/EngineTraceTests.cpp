@@ -12,6 +12,7 @@
 #include "trace/Stub.h"
 
 #include <cctype>
+#include <stdexcept>
 #include <tuple>
 
 #if defined(_WIN32) && defined(_M_X64)
@@ -257,20 +258,20 @@ TEST("EngineTrace: the unwind data describes the stub's save as built, push by p
 	const auto                            code = Trace::Stub::Build(7, 0x1000, 0x2000, moved, 0x3000);
 	REQUIRE(code);
 	const auto bytes = code->View();
-	// The save, from saveBegin: pushfq, push rax, rcx, rdx, r8..r11, sub rsp,0x88; the unwind codes end where each does.
-	constexpr std::array<std::uint8_t, 19> save{ 0x9C, 0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53, 0x48, 0x81, 0xEC, 0x88, 0x00, 0x00, 0x00 };
+	// The save, from saveBegin: pushfq, push rax, rcx, rdx, r8..r11, sub rsp,0x98; the unwind codes end where each does.
+	constexpr std::array<std::uint8_t, 19> save{ 0x9C, 0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00 };
 	CHECK(code->saveBegin == 21);
 	CHECK(std::ranges::equal(bytes.subspan(code->saveBegin, save.size()), save));
 	const auto& u = Trace::Stub::SAVE_UNWIND;
 	CHECK(u[0] == 1 && u[1] == save.size() && u[2] == 10 && u[3] == 0);
 	constexpr std::array<std::uint8_t, 8> ends{ 12, 10, 8, 6, 4, 3, 2, 1 };  // each push's end, latest first
-	CHECK(u[4] == 19 && u[5] == 0x01 && u[6] == 0x88 / 8 && u[7] == 0);
+	CHECK(u[4] == 19 && u[5] == 0x01 && u[6] == 0x98 / 8 && u[7] == 0);
 	for (std::size_t i = 0; i < ends.size(); ++i) {
 		CHECK(u[8 + 2 * i] == ends[i]);
 		CHECK(u[9 + 2 * i] == 0x02);
 	}
-	// The range ends before rsp moves back: at `add rsp, 0x88`.
-	CHECK(std::ranges::equal(bytes.subspan(code->saveEnd, 7), std::array<std::uint8_t, 7>{ 0x48, 0x81, 0xC4, 0x88, 0x00, 0x00, 0x00 }));
+	// The range ends before rsp moves back: at `add rsp, 0x98`.
+	CHECK(std::ranges::equal(bytes.subspan(code->saveEnd, 7), std::array<std::uint8_t, 7>{ 0x48, 0x81, 0xC4, 0x98, 0x00, 0x00, 0x00 }));
 	CHECK(code->wrapBegin == code->wrapEnd);
 
 	const auto wrap = Trace::Stub::Build(7, 0x1000, 0x2000, moved, 0x3000, {}, true);
@@ -278,14 +279,44 @@ TEST("EngineTrace: the unwind data describes the stub's save as built, push by p
 	REQUIRE(wrap->size <= Trace::Stub::SIZE);
 	const auto w = wrap->View();
 	CHECK(wrap->wrapEnd > wrap->wrapBegin);
-	CHECK(std::ranges::equal(w.subspan(wrap->wrapBegin, 4), std::array<std::uint8_t, 4>{ 0x48, 0x83, 0xEC, 0x48 }));
-	CHECK(Trace::Stub::WRAP_UNWIND[1] == 4 && Trace::Stub::WRAP_UNWIND[4] == 4 && Trace::Stub::WRAP_UNWIND[5] == (2 | (((0x48 - 8) / 8) << 4)));
-	CHECK(std::ranges::equal(w.subspan(wrap->wrapEnd - 5, 5), std::array<std::uint8_t, 5>{ 0x48, 0x83, 0xC4, 0x48, 0xC3 }));  // add rsp, 0x48; ret
+	CHECK(std::ranges::equal(w.subspan(wrap->wrapBegin, 4), std::array<std::uint8_t, 4>{ 0x48, 0x83, 0xEC, 0x58 }));
+	CHECK(Trace::Stub::WRAP_UNWIND[1] == 4 && Trace::Stub::WRAP_UNWIND[4] == 4 && Trace::Stub::WRAP_UNWIND[5] == (2 | (((0x58 - 8) / 8) << 4)));
+	CHECK(std::ranges::equal(w.subspan(wrap->wrapEnd - 5, 5), std::array<std::uint8_t, 5>{ 0x48, 0x83, 0xC4, 0x58, 0xC3 }));  // add rsp, 0x58; ret
 	std::uint64_t next = 0;
 	std::memcpy(&next, w.data() + wrap->wrapEnd, 8);
 	CHECK(next == 0x3000);
 	// The exit call passes the probe with EXIT.
 	CHECK(std::ranges::search(w, std::array<std::uint8_t, 5>{ 0xB9, 7, 0, 0, 0x80 }).size() == 5);
+}
+
+TEST("EngineTrace: a timed stub fits its room with the longest moved instructions, and its one stretch of unwind data is its frame")
+{
+	std::array<std::uint8_t, Trace::Stub::MAX_MOVED> most{};
+	most.fill(0x90);
+	const auto code = Trace::Stub::BuildTimed(7, 0x1000, 0x2000, most, 0x3000);
+	REQUIRE(code);
+	REQUIRE(code->size <= Trace::Stub::TIMED_SIZE);
+	const auto     bytes = code->View();
+	constexpr auto FRAME = static_cast<std::uint8_t>(Trace::Stub::detail::FRAME);
+	constexpr auto FRAME_HIGH = static_cast<std::uint8_t>(Trace::Stub::detail::FRAME >> 8);
+	CHECK(code->saveBegin == code->saveEnd);
+	CHECK(code->wrapBegin == 21);
+	CHECK(std::ranges::equal(bytes.subspan(code->wrapBegin, 7), std::array<std::uint8_t, 7>{ 0x48, 0x81, 0xEC, FRAME, FRAME_HIGH, 0, 0 }));
+	CHECK(std::ranges::equal(bytes.subspan(code->wrapEnd - 7u, 7), std::array<std::uint8_t, 7>{ 0x48, 0x81, 0xC4, FRAME, FRAME_HIGH, 0, 0 }));
+	const auto& u = Trace::Stub::TIMED_UNWIND;
+	CHECK(u[0] == 1 && u[1] == 7 && u[2] == 2 && u[3] == 0);
+	CHECK(u[4] == 7 && u[5] == 0x01 && u[6] * 8u == Trace::Stub::detail::FRAME && u[7] == 0);
+	// Off, it goes straight to the moved instructions, past the frame.
+	std::int32_t skip = 0;
+	std::memcpy(&skip, bytes.data() + 17, 4);
+	CHECK(21 + static_cast<std::size_t>(skip) == code->wrapEnd);
+	CHECK(code->size == code->wrapEnd + most.size() + 14);
+	CHECK(std::ranges::search(bytes, std::array<std::uint8_t, 5>{ 0xB9, 7, 0, 0, 0x40 }).size() == 5);
+	CHECK(std::ranges::search(bytes, std::array<std::uint8_t, 5>{ 0xB9, 7, 0, 0, 0x80 }).size() == 5);
+	// The same refusals as a plain one's.
+	std::array<std::uint8_t, Trace::Stub::MAX_MOVED + 1> tooMany{};
+	CHECK(!Trace::Stub::BuildTimed(0, 0, 0, tooMany, 0));
+	CHECK(!Trace::Stub::BuildTimed(0, 0, 0, std::span{ most }.first(5), 0, { .stub = 0x1000, .movedFrom = 0x2000, .ripDisps = 1u << 3 }));
 }
 
 TEST("EngineTrace: a rip-relative read moved to a stub still reads the same place, or the stub is refused out of its reach")
@@ -327,8 +358,11 @@ namespace
 		std::uint64_t              rcx = 0, rdx = 0, r8 = 0, r9 = 0;
 		int                        calls = 0;
 		std::vector<std::uint32_t> probes;
+		std::vector<std::uint64_t> callers;                   // the return address each call came with
 		std::uintptr_t             stubFrom = 0, stubTo = 0;  // where the stub is, for the stack walk
 		bool                       walked = false;            // the walk went from the stub on to this test's code
+		int                        walks = 0;                 // how many did
+		std::uint64_t              answer = 0;                // what a timed stub is told as the function is entered (TAKEN, or 0)
 	};
 	Seen seen;
 
@@ -361,13 +395,22 @@ namespace
 				HMODULE next = nullptr;
 				GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(context.Rip), &next);
 				seen.walked = next != nullptr && next == self;
+				seen.walks += seen.walked;
 				return;
 			}
 		}
 	}
 
+	// Whether a_address is this executable's code.
+	bool InThisProgram(std::uint64_t a_address)
+	{
+		HMODULE of = nullptr;
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(a_address), &of);
+		return of != nullptr && of == GetModuleHandleW(nullptr);
+	}
+
 	// What a stub calls. It uses floats and the volatile registers on purpose: the stub must put back what it touches.
-	void TestRecord(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8, std::uint64_t a_r9)
+	std::uint64_t TestRecord(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8, std::uint64_t a_r9, std::uint64_t a_caller)
 	{
 		volatile double clobber = std::sqrt(static_cast<double>(a_rcx % 1000) + 2.5) * 3.25;
 		volatile float  more = static_cast<float>(clobber) / 7.0f;
@@ -377,11 +420,13 @@ namespace
 		seen.rdx = a_rdx;
 		seen.r8 = a_r8;
 		seen.r9 = a_r9;
+		seen.callers.push_back(a_caller);
 		++seen.calls;
 		seen.probes.push_back(a_probe);
 		if (seen.stubFrom != 0) {
 			Walk();
 		}
+		return seen.answer;
 	}
 
 	struct Executable
@@ -411,6 +456,15 @@ namespace
 				count = 2;
 			}
 			registered = RtlAddFunctionTable(table.data(), count, Address(0)) != FALSE;
+		}
+
+		// A timed stub's one stretch (the data at 0xF30).
+		void UnwindTimed(std::size_t a_offset, const Trace::Stub::Code& a_code)
+		{
+			Put(0xF30, Trace::Stub::TIMED_UNWIND);
+			const auto rva = static_cast<DWORD>(a_offset);
+			table[0] = { .BeginAddress = rva + a_code.wrapBegin, .EndAddress = rva + a_code.wrapEnd, .UnwindData = 0xF30 };
+			registered = RtlAddFunctionTable(table.data(), 1, Address(0)) != FALSE;
 		}
 
 		void Put(std::size_t a_offset, std::span<const std::uint8_t> a_bytes) { std::memcpy(at + a_offset, a_bytes.data(), a_bytes.size()); }
@@ -457,6 +511,8 @@ TEST("EngineTrace: an entry probe's stub, run: the function gets its five argume
 	CHECK(seen.r8 == 300);
 	CHECK(seen.r9 == 4000);
 	CHECK(seen.walked);  // a stack walk inside the recorder steps over the stub to this test
+	REQUIRE(seen.callers.size() == 1);
+	CHECK(InThisProgram(seen.callers[0]));  // called from here: the return address the test's own call pushed
 
 	// Off: the same answer, and nothing recorded.
 	on = 0;
@@ -509,6 +565,8 @@ TEST("EngineTrace: a wrap probe's stub, run: the function gets its arguments and
 	CHECK(seen.probes[0] == 5);
 	CHECK(seen.probes[1] == (5 | Trace::Stub::EXIT));
 	CHECK(seen.rcx == 0 && seen.rdx == 0 && seen.r8 == 0 && seen.r9 == 0);  // the exit passes no arguments
+	CHECK(InThisProgram(seen.callers[0]));
+	CHECK(seen.callers[1] == 0);  // nor a caller
 	CHECK(seen.walked);    // walked from the exit's call, through the wrap's frame, to this test
 
 	seen = {};
@@ -522,6 +580,192 @@ TEST("EngineTrace: a wrap probe's stub, run: the function gets its arguments and
 	CHECK(reinterpret_cast<Four>(mem.at)(-5, 5, 7, 8) == 15);
 	CHECK(reinterpret_cast<Mad>(mem.at + 0x100)(1.0f, 1.0f, 2.0f) == 4.0f);
 	CHECK(seen.calls == 0);
+}
+
+namespace
+{
+	// A function at 0 of a_mem, its first a_moved bytes moved to a timed stub at 0x1000 for probe 11.
+	std::optional<Trace::Stub::Code> PutTimed(Executable& a_mem, std::span<const std::uint8_t> a_function, std::size_t a_moved, const std::atomic<std::uint8_t>& a_on)
+	{
+		a_mem.Put(0, a_function);
+		const auto stub = a_mem.Address(0x1000);
+		auto       code = Trace::Stub::BuildTimed(11, reinterpret_cast<std::uintptr_t>(&a_on), reinterpret_cast<std::uintptr_t>(&TestRecord), a_function.first(a_moved),
+			a_mem.Address(a_moved), { .stub = stub, .movedFrom = a_mem.Address(0) });
+		if (code) {
+			a_mem.Put(0x1000, code->View());
+			a_mem.UnwindTimed(0x1000, *code);
+			a_mem.Put(0, *Trace::Stub::Jump(a_mem.Address(0), stub));
+			FlushInstructionCache(GetCurrentProcess(), a_mem.at, 0x2000);
+		}
+		return code;
+	}
+
+	void Expect(const Executable& a_mem, std::uint64_t a_answer)
+	{
+		seen = {};
+		seen.answer = a_answer;
+		seen.stubFrom = a_mem.Address(0x1000);
+		seen.stubTo = seen.stubFrom + Trace::Stub::TIMED_SIZE;
+	}
+
+	// ends(a, ..., t) = a + e + t of twenty arguments, beginning mov [rsp+8],rbx: the first, the first on the stack, the
+	// last one a timed stub copies. It uses rbx and takes it back from where the first instruction put it.
+	constexpr std::array<std::uint8_t, 30> ends{ 0x48, 0x89, 0x5C, 0x24, 0x08,  // mov [rsp+8], rbx
+		0x48, 0x89, 0xCB,                                                          // mov rbx, rcx
+		0x48, 0x89, 0xD8,                                                          // mov rax, rbx
+		0x48, 0x03, 0x44, 0x24, 0x28,                                              // add rax, [rsp+0x28]
+		0x48, 0x03, 0x84, 0x24, 0xA0, 0x00, 0x00, 0x00,                            // add rax, [rsp+0xA0]
+		0x48, 0x8B, 0x5C, 0x24, 0x08,                                              // mov rbx, [rsp+8]
+		0xC3 };
+	static_assert(0x28 + 8 * (Trace::Stub::ARGS - 1) == 0xA0);
+
+	std::int64_t CallEnds(const void* a_at)
+	{
+		using I = std::int64_t;
+		using Ends = I (*)(I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, I);
+		return reinterpret_cast<Ends>(a_at)(1, -1, -2, -3, 20, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15, -16, -17, 300);
+	}
+
+	std::int64_t Throwing(std::int64_t a_value)
+	{
+		if (a_value == 7) {
+			throw std::runtime_error("through the stub");
+		}
+		return a_value;
+	}
+}
+
+TEST("EngineTrace: a timed stub, run: a prologue that writes the shadow space and twenty arguments, entered and returned recorded")
+{
+	Executable mem;
+	REQUIRE(mem.at);
+	std::atomic<std::uint8_t> on{ 1 };
+	REQUIRE(PutTimed(mem, ends, 5, on));
+	REQUIRE(mem.registered);
+
+	constexpr auto ticket = Trace::Stub::TAKEN | 0xFF000801;
+	Expect(mem, ticket);
+	CHECK(CallEnds(mem.at) == 321);
+	REQUIRE(seen.probes.size() == 2);
+	CHECK(seen.probes[0] == (11 | Trace::Stub::TIMED));
+	CHECK(seen.probes[1] == (11 | Trace::Stub::EXIT));
+	CHECK(InThisProgram(seen.callers[0]));
+	CHECK(seen.callers[1] == 0);
+	CHECK(seen.rcx == ticket && seen.rdx == 0 && seen.r8 == 0 && seen.r9 == 0);  // the exit hands back what the entry was told
+	CHECK(seen.walks == 2);  // a stack walk steps over the stub to this test from both
+
+	// Not taken (a probe not selected): the function runs as from a plain stub, and its return is not asked about.
+	Expect(mem, 0);
+	CHECK(CallEnds(mem.at) == 321);
+	CHECK(seen.probes.size() == 1);
+	CHECK(seen.rcx == 1 && seen.r9 == static_cast<std::uint64_t>(-3));
+
+	// Off: nothing recorded.
+	on = 0;
+	Expect(mem, ticket);
+	CHECK(CallEnds(mem.at) == 321);
+	CHECK(seen.calls == 0);
+	seen = {};
+}
+
+TEST("EngineTrace: a timed stub near the end of its stack copies nothing past it, and the function still runs")
+{
+	Executable mem;
+	REQUIRE(mem.at);
+	std::atomic<std::uint8_t> on{ 1 };
+	REQUIRE(PutTimed(mem, ends, 5, on));
+	// The system's word for where this thread's stack begins, moved below the caller for one call.
+	auto* const tib = reinterpret_cast<NT_TIB*>(NtCurrentTeb());
+	const auto  base = tib->StackBase;
+	Expect(mem, Trace::Stub::TAKEN);
+	seen.stubFrom = seen.stubTo = 0;  // no walk
+	seen.callers.reserve(4);
+	seen.probes.reserve(4);
+	tib->StackBase = static_cast<std::uint8_t*>(tib->StackLimit) + 1;
+	const auto answer = CallEnds(mem.at);
+	tib->StackBase = base;
+	CHECK(answer == 321);
+	CHECK(seen.probes.size() == 1);  // entered, not timed
+
+	// A thread whose first function is the probed one: as near the real end as a call can be.
+	Executable first;
+	REQUIRE(first.at);
+	constexpr std::array<std::uint8_t, 9> twice{ 0x48, 0x89, 0x4C, 0x24, 0x08,  // mov [rsp+8], rcx
+		0x8D, 0x04, 0x09,                                                          // lea eax, [rcx+rcx]
+		0xC3 };
+	REQUIRE(PutTimed(first, twice, 5, on));
+	Expect(first, Trace::Stub::TAKEN);
+	seen.stubFrom = seen.stubTo = 0;
+	const auto thread = CreateThread(nullptr, 0, reinterpret_cast<LPTHREAD_START_ROUTINE>(first.at), reinterpret_cast<void*>(std::uintptr_t{ 21 }), 0, nullptr);
+	REQUIRE(thread);
+	WaitForSingleObject(thread, INFINITE);
+	DWORD exit = 0;
+	GetExitCodeThread(thread, &exit);
+	CloseHandle(thread);
+	CHECK(exit == 42);
+	CHECK(seen.probes.size() == 1 || seen.probes.size() == 2);
+	seen = {};
+}
+
+TEST("EngineTrace: a timed stub keeps every volatile register the function leaves, over its return too")
+{
+	Executable mem;
+	REQUIRE(mem.at);
+	std::atomic<std::uint8_t> on{ 1 };
+	// three(a): rax = a, rdx = a + 1, r10 = a + 2, xmm3 = a (its bits).
+	constexpr std::array<std::uint8_t, 17> three{ 0x48, 0x89, 0xC8,  // mov rax, rcx
+		0x48, 0x8D, 0x51, 0x01,                                         // lea rdx, [rcx+1]
+		0x4C, 0x8D, 0x51, 0x02,                                         // lea r10, [rcx+2]
+		0x66, 0x48, 0x0F, 0x6E, 0xD9,                                   // movq xmm3, rcx
+		0xC3 };
+	REQUIRE(PutTimed(mem, three, 7, on));
+	// caller(a): calls it and gives rax + rdx + r10 + r11 + xmm3's low half, r11 set to 1000 before.
+	constexpr std::array<std::uint8_t, 38> caller{ 0x48, 0x83, 0xEC, 0x28,  // sub rsp, 0x28
+		0x41, 0xBB, 0xE8, 0x03, 0x00, 0x00,                                    // mov r11d, 1000
+		0xE8, 0x00, 0x00, 0x00, 0x00,                                          // call three (set below)
+		0x48, 0x01, 0xD0,                                                      // add rax, rdx
+		0x4C, 0x01, 0xD0,                                                      // add rax, r10
+		0x4C, 0x01, 0xD8,                                                      // add rax, r11
+		0x66, 0x48, 0x0F, 0x7E, 0xDA,                                          // movq rdx, xmm3
+		0x48, 0x01, 0xD0,                                                      // add rax, rdx
+		0x48, 0x83, 0xC4, 0x28,                                                // add rsp, 0x28
+		0xC3, 0xCC };
+	mem.Put(0x200, caller);
+	mem.Put(0x20A, *Trace::Stub::CallTo(mem.Address(0x20A), mem.Address(0)));
+	FlushInstructionCache(GetCurrentProcess(), mem.at, 0x2000);
+	Expect(mem, Trace::Stub::TAKEN);
+	seen.stubFrom = seen.stubTo = 0;
+	CHECK(reinterpret_cast<std::int64_t (*)(std::int64_t)>(mem.at + 0x200)(50) == 50 + 51 + 52 + 1000 + 50);
+	CHECK(seen.probes.size() == 2);
+	seen = {};
+}
+
+TEST("EngineTrace: an exception goes through a timed stub to its caller, and the call has no return row")
+{
+	Executable mem;
+	REQUIRE(mem.at);
+	std::atomic<std::uint8_t> on{ 1 };
+	// As a call's or a slot's: no moved instructions, the whole function called.
+	const auto code = Trace::Stub::BuildTimed(11, reinterpret_cast<std::uintptr_t>(&on), reinterpret_cast<std::uintptr_t>(&TestRecord), {}, reinterpret_cast<std::uintptr_t>(&Throwing));
+	REQUIRE(code);
+	mem.Put(0x1000, code->View());
+	mem.UnwindTimed(0x1000, *code);
+	REQUIRE(mem.registered);
+	FlushInstructionCache(GetCurrentProcess(), mem.at, 0x2000);
+	const auto fn = reinterpret_cast<std::int64_t (*)(std::int64_t)>(mem.at + 0x1000);
+	Expect(mem, Trace::Stub::TAKEN);
+	CHECK(fn(5) == 5);
+	CHECK(seen.probes.size() == 2);
+	Expect(mem, Trace::Stub::TAKEN);
+	bool caught = false;
+	try {
+		fn(7);
+	} catch (const std::runtime_error&) {
+		caught = true;
+	}
+	CHECK(caught);
+	CHECK(seen.probes.size() == 1);
+	seen = {};
 }
 
 TEST("EngineTrace: a call or slot probe's stub, run: float arguments and a float result come through")
@@ -769,8 +1013,9 @@ TEST("EngineTrace: the dump's lines and rows read as a rig plan's regexes expect
 	s.moreThreads = true;
 	CHECK(Trace::Line("X", "on", s, 0).find("threads=2+ ") != std::string::npos);
 	const Trace::Row row{ .seq = 5, .frame = 77, .thread = 1234, .tag = 0xFF000801, .extra = 3, .probe = Index(Samples::PLAIN), .main = true };
-	CHECK(Trace::CsvRow(row) == std::format("5,77,{},1234,1,FF000801,3", Samples::PLAIN));
-	CHECK(Trace::CSV_HEADER == "seq,frame,probe,thread,main,tag,extra");
+	CHECK(Trace::CsvRow(row) == std::format("5,77,{},1234,1,FF000801,3,0,", Samples::PLAIN));
+	CHECK(Trace::CsvRow(row, "X", 1500, "SomeMod.dll+1A2B") == "5,77,X,1234,1,FF000801,3,1500,SomeMod.dll+1A2B");
+	CHECK(Trace::CSV_HEADER == "seq,frame,probe,thread,main,tag,extra,us,caller");
 }
 
 TEST("EngineTrace: probe lists and form IDs as the command takes them")

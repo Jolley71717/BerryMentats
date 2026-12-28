@@ -1,6 +1,7 @@
 #include "plugin/Console.h"
 #include "plugin/Game.h"
 #include "plugin/Text.h"
+#include "trace/CrashTail.h"
 #include "trace/Game.h"
 #include "trace/Trace.h"
 
@@ -8,6 +9,7 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -32,7 +34,7 @@ namespace Plugin
 	namespace
 	{
 		// a_size bytes of our own, executable, within a jump's reach (1.5 GB either way) of the game's code: the probes'
-		// stubs (up to 64 KB). Not the script extender's trampoline, which is small and shared.
+		// stubs (256 KB). Not the script extender's trampoline, which is small and shared.
 		std::uintptr_t AllocateNear(std::uintptr_t a_image, std::size_t a_size)
 		{
 			SYSTEM_INFO info{};
@@ -84,6 +86,25 @@ namespace Plugin
 					file << line << '\n';
 				}
 				return static_cast<bool>(file);
+			}
+
+			std::optional<std::string> ReadRows(std::string_view a_name, std::size_t a_most) override
+			{
+				const auto folder = Game::LogFolder();
+				if (folder.empty()) {
+					return std::nullopt;
+				}
+				std::ifstream file{ folder / a_name, std::ios::binary | std::ios::ate };
+				const auto    size = file ? static_cast<std::streamoff>(file.tellg()) : -1;
+				if (size < 0 || static_cast<std::uint64_t>(size) > a_most) {
+					return std::nullopt;
+				}
+				std::string text(static_cast<std::size_t>(size), '\0');
+				file.seekg(0);
+				if (!file.read(text.data(), size)) {
+					return std::nullopt;
+				}
+				return text;
 			}
 
 			std::optional<std::string> ReadBeside(std::string_view a_name) override;
@@ -205,8 +226,9 @@ namespace Plugin
 		// 10-second lines, and with recording off, the plugin writes nothing: a crash left no line of ours near it. A
 		// vectored exception handler put first in line sees a fault on the faulting thread before any frame handler, and
 		// before any crash logger's vectored handler put in earlier (one put first in line later runs before it).
-		// It writes one line straight to the log file through a handle of its own, opened at load: no spdlog (its lock may
-		// be held by the thread that faulted), no allocation, no lock. A handler that terminates the game after it (a crash
+		// It writes one line straight to the log file through a handle of its own, opened at load, then what led up to the
+		// fault to a file beside it: no spdlog (its lock may be held by the thread that faulted), no allocation,
+		// no lock. A handler that terminates the game after it (a crash
 		// logger) still finds the line written. It can't tell a crash from a fault someone will catch (the game's own
 		// __try, the trace's form ID read), so it writes each faulting address once (FAULT_PLACES of them, then one line
 		// a second at most) and says "first chance". A fast fail (__fastfail) ends the process without an exception
@@ -215,10 +237,26 @@ namespace Plugin
 		{
 			HANDLE                 file = INVALID_HANDLE_VALUE;  // the log, opened again to append to
 			std::uintptr_t         gameBase = 0, gameEnd = 0, ownBase = 0, ownEnd = 0;
-			std::atomic<bool>      busy{ false };
+			std::atomic<DWORD>     writer{ 0 };  // the thread writing about its fault, 0 when none is
 			constexpr std::size_t  FAULT_PLACES = 32;
 			std::array<std::atomic<std::uint64_t>, FAULT_PLACES> places{};
 			std::atomic<std::uint64_t>                           lastLate{ 0 };  // GetTickCount64 of the last line past them
+
+			// What led up to a fault (CrashTail.h) goes to a file of its own beside the log, <plugin>-crash.txt: it is up to a
+			// hundred lines, and a fault the game handles comes here as a crash does, so in the log it would bury the lines
+			// around it. The first TAIL_PLACES faults keep theirs; past them each new one is written over the last, so
+			// the file stays small and the crash itself, the last fault there is, is always in it. An earlier game's text is
+			// left there until this one's first fault: a player who starts the game again before looking still has it.
+			HANDLE                tailFile = INVALID_HANDLE_VALUE;
+			std::array<char, 96>  tailName{};
+			constexpr std::size_t TAIL_PLACES = 8;
+
+			// The writing thread's alone (`writer`). Here, not on its stack, which may be nearly used up.
+			std::size_t                                    tails = 0;
+			LONGLONG                                       tailEnd = 0;  // where the next one goes
+			Trace::CrashTail::Calls                        calls;
+			Trace::CrashTail::Stack                        stack;
+			std::array<char, Trace::CrashTail::TEXT_SIZE> text{};
 
 			// The codes a crash ends with, not the ones the game and the runtime raise to be caught (a C++ throw, a
 			// thread's name for a debugger). Not a stack overflow: this handler runs first, on the thread
@@ -261,14 +299,105 @@ namespace Plugin
 				return now - last >= 1000 && lastLate.compare_exchange_strong(last, now, std::memory_order_relaxed);
 			}
 
+			// Whether a_at has had its line already, read only: what a fault taken over and over costs.
+			bool Seen(std::uint64_t a_at)
+			{
+				return std::ranges::any_of(places, [&](const auto& a_place) { return a_place.load(std::memory_order_relaxed) == a_at; });
+			}
+
+			// One thread writes at a time, and never again inside itself (a fault while writing comes back here). A second
+			// thread that faults meanwhile waits for the first, not for long: it may be the crash.
+			bool Claim()
+			{
+				const auto self = GetCurrentThreadId();
+				for (int i = 0; i < 20; ++i) {
+					DWORD now = 0;
+					if (writer.compare_exchange_strong(now, self, std::memory_order_acquire)) {
+						return true;
+					}
+					if (now == self) {
+						return false;
+					}
+					Sleep(1);
+				}
+				return false;
+			}
+
+			// Memory that may be gone: the system copies it, so nothing faults.
+			bool Read(std::uint64_t a_address, std::span<std::byte> a_out) noexcept
+			{
+				SIZE_T read = 0;
+				return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(a_address), a_out.data(), a_out.size(), &read) && read == a_out.size();
+			}
+
+			bool Runs(std::uint64_t a_address) noexcept
+			{
+				MEMORY_BASIC_INFORMATION region{};
+				return VirtualQuery(reinterpret_cast<const void*>(a_address), &region, sizeof(region)) == sizeof(region) && region.State == MEM_COMMIT &&
+				       (region.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+			}
+
+			void WriteTail(std::string_view a_line, const CONTEXT* a_context, const Trace::CrashFacts& a_facts, std::uint64_t a_now) noexcept
+			{
+				namespace Tail = Trace::CrashTail;
+				const Tail::Scene scene{ .thread = GetCurrentThreadId(), .now = a_now, .ticksPerSecond = a_facts.ticksPerSecond, .modules = a_facts.modules,
+					.stubs = a_facts.stubs, .stubsSize = a_facts.stubsSize, .nameOf = &Trace::CrashNameOf };
+				Tail::Writer out{ text };
+				out.Put(a_line);
+				if (tails >= TAIL_PLACES) {
+					out.Put("(past the first ").Number(TAIL_PLACES).Put(" faults only the newest is kept here)").Line();
+				}
+				if (a_facts.recording && a_facts.ring) {
+					Tail::Gather(*a_facts.ring, scene, calls);
+					Tail::PutCalls(out, calls, scene);
+				} else {
+					out.Put("Recording was off: no calls to show (enginetrace on)").Line();
+				}
+				if (a_context) {
+					// To the stack's own end when the pointer is in it; a pointer gone astray is read as far as it can be.
+					const auto tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+					const auto top = reinterpret_cast<std::uint64_t>(tib->StackBase);
+					const auto from = a_context->Rsp;
+					const bool own = from < top && from >= reinterpret_cast<std::uint64_t>(tib->StackLimit);
+					Tail::Scan(from, own ? top : from + Tail::STACK_BYTES, scene, Read, Runs, stack);
+					Tail::PutStack(out, stack, scene);
+				}
+				out.Line();
+				LARGE_INTEGER at{};
+				at.QuadPart = tailEnd;
+				DWORD written = 0;
+				if (SetFilePointerEx(tailFile, at, nullptr, FILE_BEGIN) && WriteFile(tailFile, out.Text().data(), static_cast<DWORD>(out.Text().size()), &written, nullptr)) {
+					SetEndOfFile(tailFile);  // an earlier game's text, or a longer one written over
+				}
+				if (++tails < TAIL_PLACES + 1) {
+					tailEnd += written;
+				}
+			}
+
+			// The last net: nothing in WriteTail should fault, but the heap the ring and the names are in may be what broke.
+			// The log's line is written by then.
+			void TryWriteTail(std::string_view a_line, const CONTEXT* a_context, const Trace::CrashFacts& a_facts, std::uint64_t a_now)
+			{
+				__try {
+					WriteTail(a_line, a_context, a_facts, a_now);
+				} __except (EXCEPTION_EXECUTE_HANDLER) {
+				}
+			}
+
 			LONG CALLBACK OnException(EXCEPTION_POINTERS* a_info)
 			{
 				if (!a_info || !a_info->ExceptionRecord || file == INVALID_HANDLE_VALUE || !Fatal(a_info->ExceptionRecord->ExceptionCode)) {
 					return EXCEPTION_CONTINUE_SEARCH;
 				}
 				const auto at = reinterpret_cast<std::uintptr_t>(a_info->ExceptionRecord->ExceptionAddress);
-				// One thread at a time, and never again inside itself (a fault while writing comes back here).
-				if (!Worth(at) || busy.exchange(true, std::memory_order_acquire)) {
+				LARGE_INTEGER now{};
+				QueryPerformanceCounter(&now);
+				const auto place = std::uint64_t{ at } + 1;  // a jump to null faults at 0, which is an empty place
+				if (Seen(place) || !Claim()) {
+					return EXCEPTION_CONTINUE_SEARCH;
+				}
+				if (!Worth(place)) {
+					writer.store(0, std::memory_order_release);
 					return EXCEPTION_CONTINUE_SEARCH;
 				}
 				SYSTEMTIME time{};
@@ -276,7 +405,8 @@ namespace Plugin
 				const auto  facts = Trace::Facts();
 				Text::Fault fault{ .hour = time.wHour, .minute = time.wMinute, .second = time.wSecond, .millis = time.wMilliseconds,
 					.thread = GetCurrentThreadId(), .main = GetCurrentThreadId() == mainThread, .code = a_info->ExceptionRecord->ExceptionCode,
-					.recording = facts.recording, .frame = facts.frame, .rows = facts.rows, .dropped = facts.dropped };
+					.recording = facts.recording, .frame = facts.frame, .rows = facts.rows, .dropped = facts.dropped,
+					.tail = tailFile != INVALID_HANDLE_VALUE ? std::string_view{ tailName.data() } : std::string_view{} };
 				if (at >= gameBase && at < gameEnd) {
 					fault.where = Text::Fault::Where::kGame;
 					fault.at = at - gameBase;
@@ -289,11 +419,14 @@ namespace Plugin
 				} else {
 					fault.at = at;
 				}
-				std::array<char, 320> line{};
+				std::array<char, 448> line{};
 				const auto            size = Text::FaultLine(line, fault);
 				DWORD                 written = 0;
 				WriteFile(file, line.data(), static_cast<DWORD>(size), &written, nullptr);
-				busy.store(false, std::memory_order_release);
+				if (tailFile != INVALID_HANDLE_VALUE) {
+					TryWriteTail({ line.data(), size }, a_info->ContextRecord, facts, static_cast<std::uint64_t>(now.QuadPart));
+				}
+				writer.store(0, std::memory_order_release);
 				return EXCEPTION_CONTINUE_SEARCH;
 			}
 
@@ -318,6 +451,12 @@ namespace Plugin
 					OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 				if (file == INVALID_HANDLE_VALUE) {
 					return std::format("the log could not be opened again (error {})", GetLastError());
+				}
+				const auto name = std::format("{}-crash.txt", Game::PluginName());
+				std::copy_n(name.data(), (std::min)(name.size(), tailName.size() - 1), tailName.data());
+				tailFile = CreateFileW((folder / name).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+				if (tailFile == INVALID_HANDLE_VALUE) {
+					Game::Warn(std::format("EngineTrace: {} could not be opened (error {}): a fault gets its line in the log only", name, GetLastError()));
 				}
 				std::tie(gameBase, gameEnd) = Span(GetModuleHandleW(nullptr));
 				std::tie(ownBase, ownEnd) = Span(ThisModule());
@@ -358,5 +497,9 @@ namespace Plugin
 		}
 	}
 
-	void DataReady() { dataReady = true; }
+	void DataReady()
+	{
+		dataReady = true;
+		Trace::SetDataReady();
+	}
 }
