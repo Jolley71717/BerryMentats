@@ -152,6 +152,8 @@ jobs:
           mkdir -p "$OUT"
           package() {  # <the zip's name without .zip> <the script extender's folder in Data> <the build's folder>
             local file=$1 folder=$2 built=$3
+            # the script extender loads only a DLL that exports its version block; one built without it links all the same
+            grep -q -a -F "${folder}Plugin_Version" "$built/$name.dll" || { echo "::error::$built/$name.dll has no ${folder}Plugin_Version: $folder won't load it"; exit 1; }
             python -I - "$OUT/$file.zip" "$built/$name.dll" "$folder/Plugins/$name.dll" <<'PY'
           import sys, zipfile
           zip_path, dll, dll_arc = sys.argv[1:4]
