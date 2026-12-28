@@ -28,6 +28,10 @@ namespace Trace
 		// The ring's rows as a file named a_name beside the log, a line each; false when it can't be written.
 		virtual bool WriteRows(std::string_view a_name, std::span<const std::string> a_lines) = 0;
 
+		// The text of a file named a_name beside the log (an earlier report: Report.h), or nothing when there is none, it
+		// can't be read, or it is larger than a_most bytes.
+		virtual std::optional<std::string> ReadRows([[maybe_unused]] std::string_view a_name, [[maybe_unused]] std::size_t a_most) { return std::nullopt; }
+
 		// The text of a file named a_name beside the plugin's DLL (the local names file, Picks::LocalNames), or nothing when
 		// there is none. Read once, when a probe list first names something the shipped table doesn't.
 		virtual std::optional<std::string> ReadBeside([[maybe_unused]] std::string_view a_name) { return std::nullopt; }

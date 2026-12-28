@@ -202,6 +202,7 @@ then, on the main thread.
 | `enginetrace on [probe,...\|all]` | puts in the probes not in yet (all with no list), selects them, records. A probe is a built-in one's name, an Address Library ID or a function's name (["Probes picked by ID"](#probes-picked-by-id)), separated by commas or spaces; `all` is the built-in table and the picked ones |
 | `enginetrace off` | stops recording; the counts and rows stay |
 | `enginetrace dump` | one log line per probe, and the ring's rows to `<plugin>.csv` beside the log |
+| `enginetrace report [compare <earlier .json>]` | the recording as a page and as JSON beside the log, alone or beside an earlier one (["The report"](#the-report)) |
 | `enginetrace clear` | every count and row gone |
 | `enginetrace list` | each probe: name, kind, `id=N +RVA`, `on`/`idle`/`off`/`refused`, why it was refused or whose hook it is stacked on, `ordered`: `Actor_Reset3D entry id=2229913 +C742F0 on ordered; TaskQueue_Drain entry id=2229181 +C45150 on (stacked on f4se_1_11_240.dll's hook)` |
 | `enginetrace only <formid>\|players\|all` | actor probes' calls for one actor, for the players (["The players filter"](#the-players-filter)), or everyone's. Probes whose tag is no actor (quests, job lists) and marks are never filtered |
@@ -251,6 +252,36 @@ its 16 bits, because the game's callers set only those bits and leave the rest o
 the frame grouping `order` uses, look in the CSV: a `JobList_MainStep` pair (on the JobListManager thread) and the
 `f4mp_frame` pair (on the main thread) of one frame should carry the same frame number, or `split` says how often they
 don't.
+
+## The report
+
+`enginetrace report` writes the recording as `<plugin>-report.html`, a page to read, and `<plugin>-report.json`, the same
+facts for a script or an AI, both beside the log. `enginetrace report compare <earlier .json>` puts an earlier report's
+figures beside this one's, in both files. The file is one beside the log, named without a folder; spaces are fine. Each
+report takes the place of the last, so give one you want to compare with later a name of its own. `report compare
+<plugin>-report.json` compares with the last one before writing over it.
+
+Turn recording `off` first, and `clear` before the scene: the counts go from the last `clear`, and a pause in between
+counts as frames in which nothing was called.
+
+- The page is plain HTML with its style in it: no script, nothing loaded, light or dark as the system is. Everything
+  from the game or a file is escaped.
+- It says how many frames were counted, how long the rows held last, what the ring dropped or lost, and for each probe
+  its calls, calls a frame, share off the main thread, threads, and its busiest 12 threads and callers. The last 300 rows
+  follow. The counts are of every call; threads' rows, callers and last rows are of the rows the ring still held.
+- The counts have no clock of their own. Calls a second are given only when the rows held reach over 95% of the frames
+  counted, and come from the frames a second the rows show. Otherwise there are only calls a frame.
+- A wrap probe and `f4mp_frame` are counted twice a call, as it begins and as it ends, as in the dump's `calls=`.
+- Beside an earlier recording, `Change` is the calls a frame now as a multiple of the earlier. The biggest change comes
+  first, whichever way it went (and the average time's, where both were timed). A probe with fewer than 20 calls in both
+  comes last. One that was off or refused in one of the two is listed as recorded only in the other, not as called 0 times.
+
+The JSON has `kind` (`enginetrace-report`) and `format` (1), then the recording's own figures, `probes` and `lastRows`,
+and `comparison` when there was one. The sections `times`, `threadFlags`, `crash`, `hooks` and `formNames` are there when
+their piece filled them. A tag is eight hex digits, as in the CSV; times are in microseconds (`us`). A reader should pass
+over a key it doesn't know; a change to what a key means takes a new `format`. `src/trace/Report.h` names every key.
+A file that is no JSON, no report or another format is answered with an error line that names the line or the key, and
+nothing is written.
 
 ## The ini
 

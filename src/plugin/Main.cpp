@@ -86,6 +86,25 @@ namespace Plugin
 				return static_cast<bool>(file);
 			}
 
+			std::optional<std::string> ReadRows(std::string_view a_name, std::size_t a_most) override
+			{
+				const auto folder = Game::LogFolder();
+				if (folder.empty()) {
+					return std::nullopt;
+				}
+				std::ifstream file{ folder / a_name, std::ios::binary | std::ios::ate };
+				const auto    size = file ? static_cast<std::streamoff>(file.tellg()) : -1;
+				if (size < 0 || static_cast<std::uint64_t>(size) > a_most) {
+					return std::nullopt;
+				}
+				std::string text(static_cast<std::size_t>(size), '\0');
+				file.seekg(0);
+				if (!file.read(text.data(), size)) {
+					return std::nullopt;
+				}
+				return text;
+			}
+
 			std::optional<std::string> ReadBeside(std::string_view a_name) override;
 		};
 
