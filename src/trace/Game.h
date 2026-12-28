@@ -21,4 +21,7 @@ namespace Trace::Game
 
 	// The offset for an ID of the built-in table's, or nothing when the library lacks it.
 	std::optional<std::uint32_t> BuiltInOffset(std::uint32_t a_id);
+
+	// The Address Library's ID for an offset, exactly, or nothing when it has none there (the lowest, when it has more).
+	std::optional<std::uint32_t> IdAt(std::uint32_t a_offset);
 }

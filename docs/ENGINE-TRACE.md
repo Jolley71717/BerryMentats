@@ -244,6 +244,9 @@ then, on the main thread.
 | `enginetrace order <a> <b> [same]` | over the ring: in each frame (with `same`, each frame and actor) where both ran, whether a's first call came before b's: `order a<b groups= held= broke= onlyA= onlyB= firstBroke= dropped= lost= verdict=` |
 | `enginetrace between <span> <probe,...>` | over the ring: the listed probes' rows inside each of the span probe's spans, entered (extra 0) to returned (extra 1), on the thread that ran the span: `between span spans= inside= concurrent= split= open= stale= threads= onMain= firstInside= firstProbe= dropped= lost= verdict=`. The span is a wrap probe (`JobList_MainStep`, on the JobListManager thread) or `f4mp_frame` (on the main thread) |
 | `enginetrace hooks [dll\|memory\|all]` | what of the game's code other DLLs have changed, by DLL; with one named, each place (["What other DLLs changed"](#what-other-dlls-changed)) |
+| `enginetrace threads [probe,...]` | which threads ran each probe, and what is unusual in that, worst first (["Threads and callers"](#threads-and-callers)). No list: the probes called so far |
+| `enginetrace threads expect <probe,...> main\|other\|one` | what should hold of a probe's thread: every call that breaks it is counted from then on. `threads expect` alone gives the counts and the verdict, `threads expect clear` forgets them all |
+| `enginetrace callers [probe,...]` | who called each probe, by module and call site, most first. No list: the probes with calls in the ring |
 
 `verdict` is what a plan asserts:
 - `pass`: there was evidence (`groups` or `spans` above 0) and the ring is whole (`dropped=0 lost=0`).
@@ -317,6 +320,68 @@ their piece filled them. A tag is eight hex digits, as in the CSV; times are in 
 over a key it doesn't know; a change to what a key means takes a new `format`. `src/trace/Report.h` names every key.
 A file that is no JSON, no report or another format is answered with an error line that names the line or the key, and
 nothing is written.
+
+## Threads and callers
+
+A hook written for the main thread does nothing, or harm, in a function the game runs from a job thread. `threads` shows
+where that can happen (the figures here are made up):
+
+```
+threads probes=2 flags=2 dropped=0 lost=0
+FLAG TaskQueue_Drain: f4se_1_11_240.dll's hook is on it, and 90 of 100 calls are off the main thread
+FLAG Actor_Reset3D: runs off the main thread in 2 of 12 calls
+TaskQueue_Drain calls=100: thread 4412=90 (90.0%), main=10 (10.0%)
+Actor_Reset3D calls=12: main=10 (83.3%), thread 5120=2 (16.7%)
+```
+
+The flags, worst first:
+- calls that broke what `threads expect` said;
+- another DLL's hook is on the function and it runs off the main thread. Only a hook that was there when the probe went
+  in is known;
+- two threads were inside at once. Only for a probe that records returns too (a wrap, or one put in by `time`), and only
+  over calls whose entry and return are both in the ring;
+- mostly one thread (90% of the calls or more), sometimes another;
+- several threads ran it in the same frame, for a probe with no returns. That is weaker: they may have taken turns;
+- it runs off the main thread, when no flag above has said so.
+
+A flag is what is unusual, not a fault: much of the game runs off the main thread by design. The calls by thread are
+counted as they come, whether or not the probe's calls go to the ring, and a call and its return count once (the dump's
+`calls=` counts a wrap's two rows). Eight threads beside the main one are counted by name, the rest together as
+`more threads`. What ran together is read from the ring, so rows it dropped or lost can hide some, and the reply says so.
+
+`threads expect <probe,...> main|other|one` says what should hold: the main thread only, never the main thread, or a
+single thread, whichever comes first. Counting starts from there, and `clear` starts it again. Each probe's first break
+gets a line in the log on the next frame, and the first four are kept:
+
+```
+threads expect
+Actor_Reset3D expect=main calls=12 broke=2
+Actor_Reset3D broke it in frame 4501 on thread 5120 from +C4E1A9, 812.4 ms in
+Actor_Reset3D broke it in frame 4519 on thread 5120 from +C4E1A9, 1112.0 ms in
+verdict=fail
+```
+
+`verdict` is `fail` when any call broke an expectation, `pass` when every probe named was called and none did, `empty`
+when one of them was never called. The ring has no part in it, so it is never `unproven`. Calls the `only` filter leaves
+out are neither counted nor judged.
+
+`callers` says who called, from the ring's rows:
+
+```
+callers probes=1 dropped=0 lost=0
+Actor_Reset3D calls=12 callers=2
+Actor_Reset3D from the game: 10 (83.3%) main=10 other=0
+- +C7A215 in Actor::Example (+C7A100): 10 (83.3%) main=10 other=0
+Actor_Reset3D from SomeMod.dll: 2 (16.7%) main=0 other=2
+- SomeMod.dll+1A2B: 2 (16.7%) main=0 other=2
+```
+
+An address is the one the call returns to, just after it. In the game the function it is in follows, by the exe's .pdata,
+with CommonLib's name when its ID has one; a leaf function has no .pdata entry and isn't named. Each module lists its
+eight busiest call sites, then `and N more`. Where a function was reached by a jump (a tail call), the caller is
+the last function that made a call. `a trampoline` is code in no module: another plugin's hook most often, whose it is
+can't be told from the address. A call probe watches one call, so its caller is always the same and the reply says that
+instead. Marks and a wrap's returns have no caller. When the ring dropped or lost rows, the counts are of the rows left.
 
 ## The ini
 
