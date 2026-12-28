@@ -72,10 +72,10 @@ TEST("CrashTail: the ring is read newest first, in place, as far as asked")
         return true;
 	};
 	CHECK(ring.Newest(100, take) == 0);
-	CHECK(frames == std::vector<std::uint32_t>{ 10, 9, 8, 7, 6, 5, 4, 3 });  // the older three were written over
+	CHECK((frames == std::vector<std::uint32_t>{ 10, 9, 8, 7, 6, 5, 4, 3 }));  // the older three were written over
 	frames.clear();
 	ring.Newest(2, take);
-	CHECK(frames == std::vector<std::uint32_t>{ 10, 9 });
+	CHECK((frames == std::vector<std::uint32_t>{ 10, 9 }));
 	frames.clear();
 	ring.Newest(100, [&](const Trace::Row& a_row) {
 		frames.push_back(a_row.frame);
