@@ -36,6 +36,7 @@ are built to.
 | Crash tail | none | `CrashTail`, the fault handler in `src/plugin/Main.cpp` | the last recorded calls before the game went down, and whose code is on the stack |
 | Form names | `names` | `FormNames`, `Game.h`, `src/<game>/Game.cpp` | the name and kind behind a form ID |
 | Hooks | `hooks` | `Hooks` | the functions, calls and vtable slots that now lead into another DLL, by DLL |
+| Coverage | `ran` | `Coverage`, `Marks.h` | every function of the game that ran during an action, in order, as a CSV |
 | Report | `report` | `Report` | a recording as a page and as JSON, alone or beside an earlier one |
 
 ### Timing
@@ -55,6 +56,17 @@ function that mostly runs on one thread and sometimes on another, one that runs 
 one function at once (where it is timed), and another DLL's hook on a function that runs off the main thread, which is
 where a hook written for the main thread goes wrong. And it can be told: `threads expect <probe> main|other|one` says what
 should hold, and every call that breaks it is counted, with the first ones' frame, thread and caller.
+
+### Coverage
+
+The others look at functions somebody named. This one finds them: each function's first call in a stretch of play, with
+its time, frame, thread and caller. What it gives is the list, not a verdict on it. An int3 on each function's first
+byte is hit once, taken away by the exception handler and never costs again, so it can watch the whole exe where a probe
+each could not. It has notes of its own and doesn't use the ring.
+
+`Coverage.h` is the bookkeeping, `Marks.h` the exceptions and the stopped threads. While the marks are in, the pieces that
+patch the game's code or compare it are refused (Trace.cpp's `Command`). Another that reads the game's code asks
+`Coverage::MarksIn()` first.
 
 ### Report
 

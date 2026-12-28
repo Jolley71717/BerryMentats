@@ -51,6 +51,12 @@ namespace Trace
 
 		virtual const Decode::Image& GameImage() = 0;  // the game's code and .pdata (Decode.h)
 
+		// The name the shipped table or the local names file gives an Address Library ID, or nothing.
+		virtual std::string_view NameOfId(std::uint32_t) { return {}; }
+
+		// Whether the game's data is loaded (SetDataReady): every plugin has hooked by then what it hooks at load.
+		virtual bool DataReady() { return false; }
+
 		// A probe list as the commands take it ("all", names, IDs). a_pick: one not probed yet is picked, as `on` does.
 		// Nothing, and a_error a whole reply, when it can't be read.
 		virtual std::optional<std::vector<std::size_t>> ProbeList(std::string_view a_text, bool a_pick, std::string& a_error) = 0;

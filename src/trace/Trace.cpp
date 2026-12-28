@@ -2,6 +2,7 @@
 
 #include "game/CommonLibNames.h"
 #include "trace/Callers.h"
+#include "trace/Coverage.h"
 #include "trace/Decode.h"
 #include "trace/FormNames.h"
 #include "trace/Game.h"
@@ -53,6 +54,7 @@ namespace Trace
 		Recorder                                   recorder;
 		std::atomic<std::uint32_t>                 mainThread{ 0 };
 		std::atomic<const volatile std::uint32_t*> frameCount{ nullptr };
+		std::atomic<bool>                          dataReady{ false };
 
 		struct State
 		{
@@ -975,6 +977,14 @@ namespace Trace
 
 			const Decode::Image& GameImage() override { return Trace::GameImage(); }
 
+			std::string_view NameOfId(std::uint32_t a_id) override
+			{
+				ReadLocalNames();
+				const auto shipped = Names::NameIn(Names::COMMONLIB, a_id);
+				return shipped.empty() ? localNames.NameOf(a_id) : shipped;
+			}
+			bool DataReady() override { return dataReady.load(); }
+
 			std::optional<std::vector<std::size_t>> ProbeList(std::string_view a_text, bool a_pick, std::string& a_error) override
 			{
 				return Trace::ProbeList(a_text, a_pick, a_error);
@@ -995,11 +1005,12 @@ namespace Trace
 			Piece{ "names", FormNames::Command },
 			Piece{ "hooks", Hooks::Command },
 			Piece{ "report", Report::Command },
+			Piece{ "ran", Coverage::Command },
 		};
 
 		constexpr std::string_view USAGE =
 			"error: usage: enginetrace [status] | on [probe, ID or name,...|all] | off | dump | clear | list | only <formid>|players|all | ring <probe,...|all|default|none> | "
-			"order <a> <b> [same] | between <span> <probe,...> | time | threads | callers | names | hooks | report";
+			"order <a> <b> [same] | between <span> <probe,...> | time | threads | callers | names | hooks | report | ran";
 	}
 
 	void Init(Host& a_host, std::uint32_t a_mainThread)
@@ -1007,6 +1018,8 @@ namespace Trace
 		host = &a_host;
 		mainThread = a_mainThread;
 	}
+
+	void SetDataReady() { dataReady = true; }
 
 	void Tick()
 	{
@@ -1086,6 +1099,11 @@ namespace Trace
 		const auto words = Words(a_args);
 		const auto verb = words.empty() ? std::string_view{ "status" } : words[0].text;
 		const auto rest = [&](std::size_t a_from) { return words.size() > a_from ? words[a_from].rest : std::string_view{}; };
+		// While the coverage marks are in, a function's first byte is an int3: a probe would keep it as the function's own,
+		// and a look for changed code would find every function changed.
+		if (Coverage::MarksIn() && (verb == "on" || verb == "time" || verb == "hooks" || verb == "report")) {
+			return "error: not while ran has its marks in the game's code (enginetrace ran stop)";
+		}
 		for (const auto& piece : PIECES) {
 			if (verb == piece.verb) {
 				return piece.run(core, words);

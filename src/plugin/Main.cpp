@@ -358,5 +358,9 @@ namespace Plugin
 		}
 	}
 
-	void DataReady() { dataReady = true; }
+	void DataReady()
+	{
+		dataReady = true;
+		Trace::SetDataReady();
+	}
 }

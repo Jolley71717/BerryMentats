@@ -26,6 +26,9 @@ namespace Trace
 	// for the caller (the console command, src/plugin/Console.cpp).
 	std::string Command(std::string_view a_args);
 
+	// The game's data is loaded, so the other plugins' hooks are in (`ran` marks nothing before). Any thread.
+	void SetDataReady();
+
 	// Each frame, on the main thread: the line every 10 s while recording (each probe's calls, the ring's losses).
 	void Tick();
 
