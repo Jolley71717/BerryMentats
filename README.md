@@ -69,6 +69,16 @@ Other plugins can mark points in their own code in the same record with an F4SE 
 teardowns today). docs/ENGINE-TRACE.md has the probes, how a probe runs and why it is safe, every verb, the verdicts a
 test plan asserts, the marks and how the plugin is built.
 
+## What ran, and what changed
+
+Added after 0.2.0, in both games (docs/ENGINE-TRACE.md has each):
+
+- **Coverage**: `enginetrace ran` lists every function of the game that ran while you did one thing.
+- **Hooks**: `enginetrace hooks` lists the game's code that other DLLs have changed, by DLL.
+- **Timeline**: `enginetrace timeline` writes the recording as a file for Perfetto or Chrome's trace viewer.
+- **Crash recorder**: after a crash, `<plugin>-crash.txt` beside the log has the last recorded calls before it.
+- **Marks from Papyrus scripts**: `Debug.Trace("BM: my name")` in a script leaves a named row, while `papyrus_mark` is on.
+
 ## Known issues
 
 - A leaf function (one with no unwind data in the exe, such as `JobList_Wait`'s) can't be picked by ID: the exe gives
@@ -87,13 +97,8 @@ test plan asserts, the marks and how the plugin is built.
 
 ## Roadmap
 
-Ideas for after the first version, not promises:
+Ideas, not promises:
 
-- "What ran while I did that": one-shot coverage of every function in the game's .pdata.
-- "What does mod X touch": the game's code in memory compared with the exe on disk.
-- A timeline export for Chrome's trace viewer and Perfetto.
-- A crash flight recorder: the last calls before a crash, in the log.
-- Marks from Papyrus scripts.
 - Class-wide probes from RTTI: every override of a virtual function at once.
 
 ## Building and contributing
