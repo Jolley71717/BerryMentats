@@ -314,6 +314,7 @@ then, on the main thread.
 | `enginetrace hooks [dll\|memory\|all]` | what of the game's code other DLLs have changed, by DLL; with one named, each place (["What other DLLs changed"](#what-other-dlls-changed)) |
 | `enginetrace threads [probe,...]` | which threads ran each probe, and what is unusual in that, worst first (["Threads and callers"](#threads-and-callers)). No list: the probes called so far |
 | `enginetrace threads expect <probe,...> main\|other\|one` | what should hold of a probe's thread: every call that breaks it is counted from then on. `threads expect` alone gives the counts and the verdict, `threads expect clear` forgets them all |
+| `enginetrace ran [start\|action\|again\|stop [all]]` | every function of the game that ran during an action (["Every function that ran"](#every-function-that-ran)) |
 | `enginetrace callers [probe,...]` | who called each probe, by module and call site, most first. No list: the probes with calls in the ring |
 
 `verdict` is what a plan asserts:
@@ -471,6 +472,79 @@ enginetrace names 19FD9
 - The player character is always "the player": the name typed for it is private. A co-op mod's stand-in for another
   player is a form like any other here, so look before sharing a dump from a co-op game.
 - Fallout 4 only so far. In Skyrim nothing is known of a form yet, and the column stays empty.
+
+## Every function that ran
+
+A probe needs a function's name. `ran` needs none: it gives every function of the game that ran during an action, each
+once, in the order of their first calls, as raw rows for a script, a person or an AI to work from.
+
+```
+enginetrace ran start     (let the game idle for a while: what always runs gets out of the way)
+enginetrace ran action    (now do the thing: open the door, fire the gun)
+enginetrace ran stop      (the file holds only what the action added)
+```
+
+| | |
+|---|---|
+| `ran start` | marks every function and forgets the last run. What runs from here is the background |
+| `ran action` | what has run so far is background, what runs from now on is the action. Again later: the action so far becomes background too, and the next step begins |
+| `ran again` | the action once more: its functions are marked again and its rows forgotten, the background stays left out. After `ran stop` too |
+| `ran stop` | takes every mark out and writes `<plugin>-ran.csv` beside the log: the action's rows, or the background's when there was no action |
+| `ran stop all` | the same with both. After a `ran stop` it writes the file again, from the same run |
+| `ran` | the counts |
+
+Each reply is one line of counts (the figures here are made up):
+
+```
+ran marks=in phase=action functions=129016 notWatched=12 notRun=97810 background=31020 action=174
+```
+
+`notRun` is how many marked functions haven't been called. The file's columns are
+`order,us,frame,thread,main,id,rva,name,caller,phase` (rows made up too):
+
+```
+31021,48211934,9120,7244,1,2229913,+C742F0,Actor::Reset3D,+C7A215,action
+31022,48211951,9120,7244,1,2230341,+CA2550,,+C7440B,action
+31023,48212007,9120,9312,0,,+1688510,,SomeMod.dll+1A2B,action
+```
+
+`order` counts from the first function after `ran start`. `us` is microseconds since then. `id` is the Address Library's, `name` the
+one CommonLib or the local names file has, and both are empty where there is none. `caller` is where the call returns
+to, as in `callers`. `phase` is `background` or `action`. Two threads' first calls within a microsecond may be a row
+out of order by `us`. The background holds only what happened to run while idling, so a longer idle leaves less noise in
+the action. Closing the console runs functions of its own, so open and close it once while idling.
+
+How it works. The first byte of every function is replaced by an int3. The first call of it raises an exception, which the
+plugin's handler answers: it puts the byte back, writes the note and lets the call go on. After that the function runs as
+it always did. The arguments, the registers and the stack are untouched. The marks go in and come out with the
+game's other threads stopped, like a probe's jump. A start with a hook on it, a probe's or another plugin's, is marked too:
+the byte put back is the hook's own.
+
+What isn't in the list:
+- a function without unwind data. The exe's .pdata names the functions, and it has no entry for one that calls nothing and
+  keeps nothing on the stack (a getter, say). Many of the smallest are like that;
+- a second call. A row says that a function ran and who called it first, not how often: that is a probe's work;
+- a function entered before the marks went in and still running, until it is called again;
+- the exe's own exception handlers, a place with an int3 already on it, and a start another DLL wrote over while it was
+  marked. The log lists each of these by address.
+
+A piece of a C++ `catch` or `__finally` block has an entry of its own in .pdata and is listed as a function, most often with
+no ID.
+
+While the marks are in:
+- Don't load or switch on a plugin that hooks the game late. It would copy an int3 into its trampoline as the function's
+  first byte, and the game would crash there at the next call. For the same reason `ran start` is refused until the
+  game's data is loaded, and `on`, `time`, `hooks` and `report` are refused until `ran stop`.
+- The first calls after `ran start` come all at once, so expect a hitch, and a smaller one at each new thing. An
+  exception cost about 2 microseconds in the unit tests (130,000 marks, a quarter of a second in all, with no game around
+  them).
+- A debugger would stop at every mark: `ran start` is refused when one is attached. Don't attach one after.
+- A crash logger's handler that gets in line before the plugin's sees each mark first, and may write a report for it.
+  `ran start` puts the plugin's first in line, so only one added later can.
+- A crash report's bytes of the game's code may show `CC` at a function's start.
+- An exception needs a few KB of stack, more than a call. A thread that close to the end of its stack would end the game.
+
+If the game quits normally with the marks in, they are taken out, but no file is written: `ran stop` first.
 
 ## The ini
 
