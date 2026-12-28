@@ -87,6 +87,8 @@ namespace Trace
 
 		std::uint32_t FormId(std::uint64_t a_form) { return reinterpret_cast<const RE::TESForm*>(a_form)->GetFormID(); }
 
+		const char* ScriptText(std::uint64_t a_string) { return reinterpret_cast<const RE::BSFixedString*>(a_string)->c_str(); }
+
 		// Offset2ID reads the library CommonLibSSE-NG has loaded already, sorted by offset; here by ID.
 		std::optional<std::uint32_t> OffsetOf(std::uint32_t a_id)
 		{

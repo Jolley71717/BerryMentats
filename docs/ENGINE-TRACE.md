@@ -237,6 +237,7 @@ then, on the main thread.
 | `enginetrace off` | stops recording; the counts and rows stay |
 | `enginetrace dump` | one log line per probe, and the ring's rows to `<plugin>.csv` beside the log |
 | `enginetrace report [compare <earlier .json>]` | the recording as a page and as JSON beside the log, alone or beside an earlier one (["The report"](#the-report)) |
+| `enginetrace timeline` | the ring's rows as a timeline, `<plugin>-timeline.json` beside the log (["The timeline"](#the-timeline)) |
 | `enginetrace clear` | every count and row gone |
 | `enginetrace list` | each probe: name, kind, `id=N +RVA`, `on`/`idle`/`off`/`refused`, why it was refused or whose hook it is stacked on, `ordered`: `Actor_Reset3D entry id=2229913 +C742F0 on ordered; TaskQueue_Drain entry id=2229181 +C45150 on (stacked on f4se_1_11_240.dll's hook)` |
 | `enginetrace only <formid>\|players\|all` | actor probes' calls for one actor, for the players (["The players filter"](#the-players-filter)), or everyone's. Probes whose tag is no actor (quests, job lists) and marks are never filtered |
@@ -417,6 +418,50 @@ F4Multiplayer's today; a new mark takes the next number.
 
 A mark is recorded only while recording is on and only if `enginetrace on` named it (or `all`), like any probe.
 
+### Marks from a script
+
+In Fallout 4 a Papyrus script puts a named mark among the rows with the game's own `Debug.Trace`. It needs no file of
+the plugin's to compile or to run, and does nothing when the plugin isn't there:
+
+```
+Debug.Trace("BM: my quest starts")
+```
+
+The text must begin with `BM:`. The probe is `papyrus_mark` (Papyrus's native `Debug.Trace`, +111CFB0, ID 2252351), in
+`all` like any other, or named: `enginetrace on papyrus_mark,TESQuest_SetStage`. Only marks leave rows and counts, not
+the other traces. The CSV's probe column and the timeline show the text (`BM: my quest starts`; in the CSV a comma
+becomes `;` and a double quote `'`), the row's `tag` is the name's number, and the dump has a line for each name:
+`EngineTrace: papyrus_mark rows=2 BM: my quest starts`.
+
+- The game's Papyrus log may be off, as it is by default. The function tests `bEnableTrace` itself, after the place the
+  probe is in. With the log on, the line is in it as well.
+- The script must keep the call. The game's `Debug` script is marked `DebugOnly`, so a script compiled with the
+  compiler's release option (`-r`) has no `Debug.Trace` in it, and no mark.
+- The row is made as the function is called, on the thread that runs the script. The game lets `Debug.Trace` run from its
+  script tasklets, so that may be any thread, and it may be another one next time.
+- A name is cut to 48 bytes, without control characters. The first 1024 different names are kept until the game quits,
+  and later ones all show as `BM: (no room: over 1024 names)`. So keep numbers that change out of the name.
+- The game keeps one spelling of texts that differ only in case, so a mark can show in the case another script used.
+
+Skyrim's table has no such probe yet.
+
+## The timeline
+
+`enginetrace timeline` writes the ring's rows to `<plugin>-timeline.json` beside the log, in the Trace Event format. Open
+<https://ui.perfetto.dev> in a browser and drop the file on the page (or "Open trace file"), or load it in Chrome's
+`chrome://tracing`. The plugin sends nothing anywhere.
+
+- A track for each thread, the main one named `main`, the others by number, and one named `frames` with a slice from each
+  drawn frame's first row to the next one's.
+- A call whose entry and return were both recorded (a wrap, a timed probe, `f4mp_frame`) is a slice. Any other call is a
+  moment. Marks are moments across the whole height (`thread` in their details says whose).
+- A click shows the row's `frame`, `tag`, `extra` and `caller`. Times are microseconds since the first row.
+- An entry whose return isn't in the rows is a moment that says so (`"return":"not in the rows"`), and so is a return with
+  no entry. The reply counts them: `noEnd=` and `noBegin=`.
+- When the ring dropped or lost rows, the reply says how many, and so do a mark at the start and the file's `otherData`.
+- Only rows are drawn. A probe that is counted and not in the ring (`enginetrace ring`) isn't there.
+- The reply gives the file's size. A full ring (262,144 rows) is about 35 MB and takes the game a moment to write.
+
 ## In a rig plan
 
 A plan turns the trace on, clears it right before its scene, runs the scene, stops recording, dumps, and checks the
@@ -507,6 +552,7 @@ stamp is laid out as the log's other lines, so a view of the log's last seconds 
   has no spans to judge. Examples elsewhere on this page that use them are Fallout 4's.
 - 90,561 of 1.7.104's 93,770 functions plan when picked by ID; nearly all the rest have a branch among their first bytes.
   The shipped names are the 1007 functions CommonLibSSE-NG calls by ID.
+- No marks from a script: the place of Skyrim's native `Debug.Trace` has not been read, so the table has no `papyrus_mark`.
 - The frame call: Main::Update +658870 (ID 36564) runs once a frame on the main thread, and at +659311 (+0xAA1) calls
   +90A2D0 (ID 442673), which runs the console's queued lines. That call goes through the plugin.
 - The console command takes the place of `GameComment` (or `BetaComment`), as in Fallout 4: their execute functions,

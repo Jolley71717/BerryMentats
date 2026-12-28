@@ -6,6 +6,7 @@
 #include "trace/FormNames.h"
 #include "trace/Game.h"
 #include "trace/Hooks.h"
+#include "trace/PapyrusMarks.h"
 #include "trace/Picks.h"
 #include "trace/Piece.h"
 #include "trace/Probes.h"
@@ -13,6 +14,7 @@
 #include "trace/Report.h"
 #include "trace/Stub.h"
 #include "trace/Threads.h"
+#include "trace/Timeline.h"
 #include "trace/Timing.h"
 
 #include <Windows.h>
@@ -168,6 +170,13 @@ namespace Trace
 					NoteThread(i, thread, thread == mainThread.load(std::memory_order_relaxed), 0, a_caller, time);
 				}
 				recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), static_cast<std::uint32_t>(a_rcx), 0, time, a_caller);
+				return;
+			}
+			if (PapyrusMarks::Is(i)) {
+				// Every script's Debug.Trace comes by here; only a mark leaves a row (its string argument is in r9).
+				if (const auto mark = PapyrusMarks::Take(a_r9)) {
+					recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), *mark, 0, time, a_caller);
+				}
 				return;
 			}
 			const auto& probe = PROBES[i];
@@ -910,6 +919,9 @@ namespace Trace
 			for (std::size_t i = 0; i < Probed(); ++i) {
 				host->Info(Line(NameOf(i), StateOf(i), recorder.Read(i), byProbe[i]));
 			}
+			for (const auto& line : PapyrusMarks::Lines(rows)) {
+				host->Info(line);
+			}
 			std::vector<std::string> lines;
 			lines.reserve(rows.size() + 1);
 			lines.emplace_back(CSV_HEADER);
@@ -922,7 +934,7 @@ namespace Trace
 			const auto perMicrosecond = TicksPerMicrosecond();
 			for (const auto& row : rows) {
 				const auto us = row.time == 0 ? 0 : static_cast<std::uint64_t>(static_cast<double>(row.time - start) / perMicrosecond);
-				lines.push_back(CsvRow(row, NameOf(row.probe), us, map.Describe(row.caller)));
+				lines.push_back(CsvRow(row, PapyrusMarks::Csv(PapyrusMarks::NameOf(row, NameOf(row.probe))), us, map.Describe(row.caller)));
 			}
 			const auto csvName = std::format("{}.csv", RECEIVER);  // beside the log, named as it is
 			const bool written = host->WriteRows(csvName, lines);
@@ -1135,11 +1147,12 @@ namespace Trace
 			Piece{ "names", FormNames::Command },
 			Piece{ "hooks", Hooks::Command },
 			Piece{ "report", Report::Command },
+			Piece{ "timeline", Timeline::Command },
 		};
 
 		constexpr std::string_view USAGE =
 			"error: usage: enginetrace [status] | on [probe, ID or name,...|all] | off | dump | clear | list | only <formid>|players|all | ring <probe,...|all|default|none> | "
-			"order <a> <b> [same] | between <span> <probe,...> | time | threads | callers | names | hooks | report";
+			"order <a> <b> [same] | between <span> <probe,...> | time | threads | callers | names | hooks | report | timeline";
 	}
 
 	void Init(Host& a_host, std::uint32_t a_mainThread)
