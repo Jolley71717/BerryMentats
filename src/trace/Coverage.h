@@ -52,8 +52,8 @@ namespace Trace::Coverage
 		constexpr std::uint8_t     EXCEPTION_OR_UNWIND = 0x1 | 0x2;  // UNW_FLAG_EHANDLER, UNW_FLAG_UHANDLER
 		std::vector<std::uint32_t> out;
 		for (const auto& f : a_image.functions) {
-			if ((f.unwind & 1) != 0) {
-				continue;  // it points at another entry, which has the unwind data
+			if (f.end <= f.begin || (f.unwind & 1) != 0) {
+				continue;  // padding, or it points at another entry, which has the unwind data
 			}
 			const auto header = a_image.Bytes(f.unwind, 4);
 			if (header.empty() || ((header[0] >> 3) & EXCEPTION_OR_UNWIND) == 0) {

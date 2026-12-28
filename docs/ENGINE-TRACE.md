@@ -345,7 +345,7 @@ ran marks=in phase=action functions=129016 notWatched=12 notRun=97810 background
 ```
 
 `notRun` is how many marked functions haven't been called. The file's columns are
-`order,us,frame,thread,main,id,rva,name,caller,phase`:
+`order,us,frame,thread,main,id,rva,name,caller,phase` (rows made up too):
 
 ```
 31021,48211934,9120,7244,1,2229913,+C742F0,Actor::Reset3D,+C7A215,action
@@ -357,7 +357,7 @@ ran marks=in phase=action functions=129016 notWatched=12 notRun=97810 background
 one CommonLib or the local names file has, and both are empty where there is none. `caller` is where the call returns
 to, as in `callers`. `phase` is `background` or `action`. Two threads' first calls within a microsecond may be a row
 out of order by `us`. The background holds only what happened to run while idling, so a longer idle leaves less noise in
-the action.
+the action. Closing the console runs functions of its own, so open and close it once while idling.
 
 How it works. The first byte of every function is replaced by an int3. The first call of it raises an exception, which the
 plugin's handler answers: it puts the byte back, writes the note and lets the call go on. After that the function runs as
@@ -381,7 +381,8 @@ While the marks are in:
   first byte, and the game would crash there at the next call. For the same reason `ran start` is refused until the
   game's data is loaded, and `on`, `time`, `hooks` and `report` are refused until `ran stop`.
 - The first calls after `ran start` come all at once, so expect a hitch, and a smaller one at each new thing. An
-  exception costs some microseconds, so even every function of the exe is under a second or two in all.
+  exception cost about 2 microseconds in the unit tests (130,000 marks, a quarter of a second in all, with no game around
+  them).
 - A debugger would stop at every mark: `ran start` is refused when one is attached. Don't attach one after.
 - A crash logger's handler that gets in line before the plugin's sees each mark first, and may write a report for it.
   `ran start` puts the plugin's first in line, so only one added later can.
