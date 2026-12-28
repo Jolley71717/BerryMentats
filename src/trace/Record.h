@@ -185,30 +185,38 @@ namespace Trace
 			std::uint64_t    skipped = 0;
 			out.reserve(static_cast<std::size_t>(end - begin));
 			for (auto n = begin; n < end; ++n) {
-				const auto& s = slots[n & mask];
-				const auto  want = gen | (n + 1);
-				if (s.seq.load(std::memory_order_acquire) != want) {
+				Row row;
+				if (ReadSlot(n, gen, row)) {
+					out.push_back(row);
+				} else {
 					++skipped;
-					continue;
 				}
-				Row row{ .seq = n, .frame = s.frame.load(std::memory_order_relaxed), .thread = s.thread.load(std::memory_order_relaxed),
-					.tag = s.tag.load(std::memory_order_relaxed), .extra = s.extra.load(std::memory_order_relaxed) };
-				row.time = s.time.load(std::memory_order_relaxed);
-				row.caller = s.caller.load(std::memory_order_relaxed);
-				const auto probe = s.probe.load(std::memory_order_relaxed);
-				std::atomic_thread_fence(std::memory_order_acquire);
-				if (s.seq.load(std::memory_order_relaxed) != want) {
-					++skipped;
-					continue;
-				}
-				row.probe = static_cast<std::uint16_t>(probe & 0xFFFF);
-				row.main = (probe & 0x10000) != 0;
-				out.push_back(row);
 			}
 			if (a_skipped) {
 				*a_skipped = skipped;
 			}
 			return out;
+		}
+
+		// The same rows newest first, one by one to a_each until it returns false or a_most were looked at; how many were
+		// left out. In place, with no lock and no allocation: what the crash writer reads by (CrashTail.h).
+		template <class Each>
+		std::uint64_t Newest(std::uint64_t a_most, Each&& a_each) const noexcept
+		{
+			const auto    top = head.load(std::memory_order_acquire);
+			const auto    gen = top & GENERATION;
+			const auto    end = Number(top);
+			const auto    most = (std::min)({ a_most, end, static_cast<std::uint64_t>(Capacity()) });
+			std::uint64_t skipped = 0;
+			for (std::uint64_t i = 1; i <= most; ++i) {
+				Row row;
+				if (!ReadSlot(end - i, gen, row)) {
+					++skipped;
+				} else if (!a_each(row)) {
+					break;
+				}
+			}
+			return skipped;
 		}
 
 		// Rows a writer gave up (the slot claimed by another writer, or already holding a newer row: it was preempted while
@@ -249,6 +257,28 @@ namespace Trace
 			std::atomic<std::uint64_t> time{ 0 };
 			std::atomic<std::uint64_t> caller{ 0 };
 		};
+
+		// Row a_n of generation a_gen, whole, or false.
+		bool ReadSlot(std::uint64_t a_n, std::uint64_t a_gen, Row& a_row) const noexcept
+		{
+			const auto& s = slots[a_n & mask];
+			const auto  want = a_gen | (a_n + 1);
+			if (s.seq.load(std::memory_order_acquire) != want) {
+				return false;
+			}
+			a_row = { .seq = a_n, .frame = s.frame.load(std::memory_order_relaxed), .thread = s.thread.load(std::memory_order_relaxed),
+				.tag = s.tag.load(std::memory_order_relaxed), .extra = s.extra.load(std::memory_order_relaxed) };
+			a_row.time = s.time.load(std::memory_order_relaxed);
+			a_row.caller = s.caller.load(std::memory_order_relaxed);
+			const auto probe = s.probe.load(std::memory_order_relaxed);
+			std::atomic_thread_fence(std::memory_order_acquire);
+			if (s.seq.load(std::memory_order_relaxed) != want) {
+				return false;
+			}
+			a_row.probe = static_cast<std::uint16_t>(probe & 0xFFFF);
+			a_row.main = (probe & 0x10000) != 0;
+			return true;
+		}
 
 		std::unique_ptr<Slot[]>    slots;
 		std::size_t                mask;
@@ -435,6 +465,25 @@ namespace Trace
 	}
 
 	inline constexpr std::string_view CSV_HEADER = "seq,frame,probe,thread,main,tag,extra,us,caller";
+
+	// The column `names on` adds, last (FormNames.h): what the row's tag is.
+	inline constexpr std::string_view CSV_NAME_COLUMN = ",name";
+
+	// A field that may hold anything, as CSV has it: quoted when it holds a comma, a quote or a line's end.
+	inline std::string CsvField(std::string_view a_text)
+	{
+		if (a_text.find_first_of(",\"\r\n") == std::string_view::npos) {
+			return std::string{ a_text };
+		}
+		std::string out{ '"' };
+		for (const auto c : a_text) {
+			out += c;
+			if (c == '"') {
+				out += c;
+			}
+		}
+		return out + '"';
+	}
 
 	// A ring row as a line of the rows file; a_name is its probe's (the built-in table's or a picked one's), a_us the
 	// microseconds since the file's first row, a_caller where the call came from (Modules.h's Describe; empty: not known).

@@ -28,6 +28,7 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <map>
 #include <span>
 #include <string>
 #include <vector>
@@ -93,6 +94,8 @@ namespace Trace
 		std::size_t    memoryUsed = 0;
 
 		std::chrono::steady_clock::time_point nextStatus{};
+		std::atomic<std::uint64_t>            ticksPerSecond{ 0 };  // set at Init, for Facts (a static's guard may lock)
+		bool                                  ticked = false;       // main thread
 
 		std::uint32_t Frame32()
 		{
@@ -924,7 +927,19 @@ namespace Trace
 			}
 			std::vector<std::string> lines;
 			lines.reserve(rows.size() + 1);
-			lines.emplace_back(CSV_HEADER);
+			const bool names = FormNames::On();
+			lines.push_back(names ? std::format("{}{}", CSV_HEADER, CSV_NAME_COLUMN) : std::string{ CSV_HEADER });
+			std::map<std::uint32_t, std::string> named;  // each form looked up once
+			const auto nameOf = [&](const Row& a_row) -> std::string_view {
+				if (a_row.tag == 0 || !FormNames::TagIsForm(a_row.probe)) {
+					return {};
+				}
+				const auto [at, added] = named.try_emplace(a_row.tag);
+				if (added) {
+					at->second = CsvField(FormNames::Of(a_row.tag));
+				}
+				return at->second;
+			};
 			ListModules();
 			const auto& map = *modules.load();
 			std::uint64_t start = 0;  // the earliest time: rows are in the order they were claimed, not quite the clock's
@@ -935,6 +950,9 @@ namespace Trace
 			for (const auto& row : rows) {
 				const auto us = row.time == 0 ? 0 : static_cast<std::uint64_t>(static_cast<double>(row.time - start) / perMicrosecond);
 				lines.push_back(CsvRow(row, PapyrusMarks::Csv(PapyrusMarks::NameOf(row, NameOf(row.probe))), us, map.Describe(row.caller)));
+				if (names) {
+					lines.back() += std::format(",{}", nameOf(row));
+				}
 			}
 			const auto csvName = std::format("{}.csv", RECEIVER);  // beside the log, named as it is
 			const bool written = host->WriteRows(csvName, lines);
@@ -1062,6 +1080,7 @@ namespace Trace
 			for (const auto i : *list) {
 				recorder.Select(i, states[i].in);
 			}
+			ListModules();  // a crash names whose code by the list there is
 			recorder.on.store(1);
 			nextStatus = std::chrono::steady_clock::now() + STATUS_EVERY;
 			host->Info(std::format("EngineTrace: recording ({}; {})", put, Status()));
@@ -1159,12 +1178,21 @@ namespace Trace
 	{
 		host = &a_host;
 		mainThread = a_mainThread;
+		LARGE_INTEGER perSecond{};
+		QueryPerformanceFrequency(&perSecond);
+		ticksPerSecond = static_cast<std::uint64_t>(perSecond.QuadPart);
+		ListModules();
 	}
 
 	void Tick()
 	{
 		if (host) {
 			Threads::Tick(core);  // recording or not: a break may be from just before `off`
+		}
+		// For a crash with nothing recorded: the plugins loaded after this one are in by the first frame.
+		if (!ticked && host) {
+			ticked = true;
+			ListModules();
 		}
 		if (recorder.on.load(std::memory_order_relaxed) == 0 || !host) {
 			return;
@@ -1174,6 +1202,7 @@ namespace Trace
 			return;
 		}
 		nextStatus = now + STATUS_EVERY;
+		ListModules();
 		std::string calls;
 		for (std::size_t i = 0; i < Probed(); ++i) {
 			if (states[i].in && recorder.Selected(i)) {
@@ -1195,8 +1224,13 @@ namespace Trace
 			.rows = ring ? ring->Written() : 0,
 			.dropped = ring ? ring->Dropped() : 0,
 			.stubs = memory,
-			.stubsSize = memory != 0 ? MEMORY : 0 };
+			.stubsSize = memory != 0 ? MEMORY : 0,
+			.ring = ring,
+			.modules = modules.load(std::memory_order_acquire),
+			.ticksPerSecond = ticksPerSecond.load(std::memory_order_relaxed) };
 	}
+
+	std::string_view CrashNameOf(std::size_t a_probe) noexcept { return NameOf(a_probe); }
 
 	bool WantsPlayers()
 	{

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 #include "game/Info.h"
 
@@ -28,4 +29,18 @@ namespace Trace::Game
 
 	// The Address Library's ID for an offset, exactly, or nothing when it has none there (the lowest, when it has more).
 	std::optional<std::uint32_t> IdAt(std::uint32_t a_offset);
+
+	// What the game knows of a form. Text is as the game has it; an empty one is what the game doesn't keep or know.
+	struct FormInfo
+	{
+		std::string   kind;      // its record type, four letters: "NPC_"
+		std::string   editorId;  // the game keeps few kinds'
+		std::string   name;      // its display name, in the game's language
+		std::string   file;      // the plugin it is from, the file's name alone (empty: made in the game)
+		std::uint32_t base = 0;  // a placed reference's base form's ID
+	};
+
+	// The form with an ID, or nothing when none is loaded. Main thread, in the frame. Only for FormNames.h, which leaves
+	// out the player's own name.
+	std::optional<FormInfo> Describe(std::uint32_t a_formId);
 }

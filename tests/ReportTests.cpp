@@ -97,10 +97,13 @@ namespace
 		std::string_view NameOf(std::size_t a_probe) override { return a_probe < Probes::COUNT ? Probes::PROBES[a_probe].name : a_probe == Probes::COUNT ? "Picked::One" : ""; }
 		std::string      StateOf(std::size_t a_probe) override { return a_probe == refused ? "refused" : recorder.Selected(a_probe) ? "on" : "off"; }
 		std::string      WhereOf(std::size_t) override { return "id=1 +10"; }
+		std::string      StackedOn(std::size_t) override { return {}; }
+		const Decode::Image& GameImage() override { return image; }
 
 		std::optional<std::vector<std::size_t>> ProbeList(std::string_view, bool, std::string&) override { return std::nullopt; }
 
 		std::size_t refused = SIZE_MAX;
+		Decode::Image image;
 	};
 
 	// A probe called a_calls times over the recording, all of them on the main thread.
