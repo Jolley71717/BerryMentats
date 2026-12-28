@@ -1,0 +1,5 @@
+First release for Skyrim Special Edition 1.7.104, with the same console commands, ini and CSV as the Fallout 4 version.
+34 built-in probes: the frame, an actor's 3D reset and model update, an NPC's head down to the face paint step, and how a player swims, jumps, lands, mounts and sits.
+Any other function can be picked by its Address Library ID, or by one of 1007 names. One that can't be probed safely is refused, with the reason.
+Works on top of another plugin's hook on the same function: tried with RaceMenu, and both ran.
+Does nothing until asked, from the console (bm on) or an optional ini.

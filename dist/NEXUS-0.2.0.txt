@@ -1,0 +1,6 @@
+When the game takes an exception, the log gets a line saying where and when it happened, so a crash has the plugin's last word near it.
+The 10-second line while recording also says how many rows were dropped or lost.
+enginetrace between judges each span on the thread that ran it, so spans off the main thread are counted (unit-tested, not yet tried in a game).
+True/false and other small arguments are read at their own width, to keep leftover bits out of the CSV's extra column.
+A console line another tool sends from a different thread waits for the next frame instead of being refused (seen in Skyrim, the code is shared).
+The same source now also builds a Skyrim Special Edition version, which has a page of its own. This file is still only for Fallout 4.

@@ -8,31 +8,32 @@ body:
       value: |
         Thanks for the report. One bug per issue, please.
 
-        **Attach the plugin's log.** It is in `Documents\My Games\Fallout4\F4SE`, named after the plugin's DLL
-        (`<plugin>.log`), with the rows file `<plugin>.csv` beside it if you used `dump`. It is plain text: open it
-        in Notepad and read it before you post. Issues stay in the history even after editing. Never attach a
-        `.dmp` file here: it holds your user name.
+        **Attach the plugin's log.** It is in `Documents\My Games\Fallout4\F4SE` (Skyrim:
+        `Documents\My Games\Skyrim Special Edition\SKSE`), named after the plugin's DLL (`<plugin>.log`), with the
+        rows file `<plugin>.csv` beside it if you used `dump`. It is plain text: open it in Notepad and read it before
+        you post. Issues stay in the history even after editing. Never attach a `.dmp` file here: it holds your user
+        name.
   - type: input
     id: version
     attributes:
       label: Plugin version
       description: The plugin's version (its DLL's file properties, or the release you installed).
-      placeholder: "0.1.0"
+      placeholder: "0.2.0"
     validations:
       required: true
   - type: input
     id: game
     attributes:
-      label: Game and F4SE versions
-      description: The plugin is built for Fallout 4 1.11.240 only.
+      label: Game and F4SE or SKSE versions
+      description: The plugin is built for Fallout 4 1.11.240 and Skyrim Special Edition 1.7.104 only.
       placeholder: "Fallout 4 1.11.240, F4SE 0.7.x"
     validations:
       required: true
   - type: textarea
     id: plugins
     attributes:
-      label: Other F4SE plugins
-      description: Every DLL in `Data\F4SE\Plugins`. Another plugin's hook on a function the trace probes is the first suspect.
+      label: Other F4SE or SKSE plugins
+      description: Every DLL in `Data\F4SE\Plugins` (`Data\SKSE\Plugins` for Skyrim). Another plugin's hook on a function the trace probes is the first suspect.
     validations:
       required: true
   - type: textarea
