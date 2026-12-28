@@ -126,7 +126,9 @@ target(NAME)
     else
         add_rules("commonlibf4.plugin", {
             name = NAME,
-            description = "Counts and orders the engine's calls in Fallout 4"
+            description = "Counts and orders the engine's calls in Fallout 4",
+            -- the file's name is the rule's own template's: the rule compiles commonlibf4-plugin.cpp, whatever it was made from
+            plugin_template = path.join(os.projectdir(), "src/fallout4/commonlibf4-plugin.cpp.in")
         })
         -- a build never copies itself into a game folder (CommonLib's rule does, when XSE_FO4_GAME_PATH is set)
         set_values("commonlib.plugin.install", false)

@@ -109,6 +109,12 @@ jobs:
           cd build/windows/x64/releasedbg
           sha256sum "$name.dll" "$name.pdb" | tee "$name.sha256" | sed 's/^/BUILD-HASH /'
 
+      # F4SE loads only a DLL that exports its version block; one built without it links all the same.
+      - name: Check the Fallout 4 plugin exports its version block
+        shell: bash
+        run: |
+          grep -q -a -F F4SEPlugin_Version "build/windows/x64/releasedbg/$PLUGIN.dll" || { echo "::error::$PLUGIN.dll has no F4SEPlugin_Version: F4SE won't load it"; exit 1; }
+
       - name: Unit tests
         shell: pwsh
         run: |
@@ -138,6 +144,13 @@ jobs:
           set -euo pipefail
           cd build-skyrim/windows/x64/releasedbg
           sha256sum "$PLUGIN.dll" "$PLUGIN.pdb" | tee "$PLUGIN.sha256" | sed 's/^/SKYRIM-HASH /'
+
+      # SKSE loads only a DLL that exports its version block; one built without it links all the same.
+      - name: Check the Skyrim plugin exports its version block
+        if: ${{ !cancelled() && steps.skyrim.outcome == 'success' }}
+        shell: bash
+        run: |
+          grep -q -a -F SKSEPlugin_Version "build-skyrim/windows/x64/releasedbg/$PLUGIN.dll" || { echo "::error::$PLUGIN.dll has no SKSEPlugin_Version: SKSE won't load it"; exit 1; }
 
       - name: Unit tests for Skyrim
         if: ${{ !cancelled() && steps.skyrim.outcome == 'success' }}

@@ -94,7 +94,7 @@ one call of the hook is one call of the game's function.
 A word of `enginetrace on` or `sProbes` that is no built-in probe is looked up, in this order, as:
 
 - an Address Library ID (`2200919`, or `ID_2200919`, the name a picked probe without one lists as);
-- a name CommonLibF4 gives one function (`Actor::Reset3D`). `src/fallout4/game/CommonLibNames.h` holds the 930 functions
+- a name CommonLibF4 gives one function (`Actor::Reset3D`). `src/fallout4/game/CommonLibNames.h` holds the 1307 functions
   CommonLibF4 calls by ID, generated from its headers by `xmake l tools/names.lua` (`--check` says whether it is up to
   date with `lib/commonlibf4`; the Linux tests run that). A name CommonLibF4 gives more than one ID is refused: pick one
   by ID;

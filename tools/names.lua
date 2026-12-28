@@ -16,7 +16,7 @@
 
 local GAMES = {
     { out = "src/fallout4/game/CommonLibNames.h", lib = "lib/commonlibf4", name = "CommonLibF4",
-      url = "https://github.com/libxse/commonlibf4", license = "GPL-3.0-or-later" },
+      url = "https://github.com/Jolley71717/commonlibf4", license = "GPL-3.0-or-later" },
     { out = "src/skyrim/game/CommonLibNames.h", lib = "lib/commonlibsse-ng", name = "CommonLibSSE-NG",
       url = "https://github.com/alandtse/CommonLibSSE-NG", license = "GPL-3.0-or-later" },
 }
@@ -26,7 +26,8 @@ local function fail(a_why)
     os.exit(1)
 end
 
--- include/RE/IDs.h: `namespace A { namespace B { inline constexpr REL::ID Name{ n }; } }` under RE::ID, one per line.
+-- include/RE/IDs.h: `namespace A { namespace B { inline constexpr REL::VariantID Name{ n, n }; } }` under RE::ID, one per
+-- line. Of its up to three numbers (1.10.163's, 1.10.984's, 1.11's) the last is 1.11's, the game the plugin is for.
 local function read_ids(lib)
     local text = io.readfile(path.join(lib, "include/RE/IDs.h"))
     if not text then
@@ -45,7 +46,7 @@ local function read_ids(lib)
         elseif line:match("^%s*}") then
             table.remove(stack)
         else
-            local name, id = line:match("inline%s+constexpr%s+REL::ID%s+([%w_]+)%s*{%s*(%d+)%s*}")
+            local name, id = line:match("inline%s+constexpr%s+REL::%a*ID%s+([%w_]+)%s*{[%d%s,]-(%d+)%s*}")
             if name then
                 local parts = {}
                 for i = 2, #stack do  -- the first is RE::ID itself

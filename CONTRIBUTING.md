@@ -21,7 +21,7 @@ maintainer has looked: that is how malware is spread on GitHub.
 ## Building
 
 You need Visual Studio 2022 (the "Desktop development with C++" workload), Git and [xmake](https://xmake.io) 3.0 or
-newer. Clone with submodules: [CommonLibF4](https://github.com/libxse/commonlibf4) lives in `lib/commonlibf4`,
+newer. Clone with submodules: [CommonLibF4](https://github.com/Jolley71717/commonlibf4) lives in `lib/commonlibf4`,
 [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) (pinned to a commit) in `lib/commonlibsse-ng` and
 [Zydis](https://github.com/zyantific/zydis) (the x64 decoder, pinned to its v4.1.1 tag) in `lib/zydis`, and each has a
 submodule of its own, so `--recurse-submodules` matters (or, after a plain clone,
