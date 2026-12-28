@@ -1,12 +1,15 @@
 # Packages a release candidate on GitHub's machines from a commit or tag on main (docs/RELEASING.md): builds the plugin
-# with Visual Studio 2022, runs the unit tests and zips the plugin for Fallout 4's Data folder. Started by hand, by the
-# repository owner only, and only from main (the default ref, so --ref can be left out):
+# for each game with Visual Studio 2022, runs each game's unit tests and zips each plugin for its game's Data folder.
+# Started by hand, by the repository owner only, and only from main (the default ref, so --ref can be left out):
 #
 #   gh workflow run package.yml -f ref=<commit or tag on main> -f label=rc1
 #
-# The artifact BerryMentats-<version>-<label>-<commit> holds BerryMentats-<version>.zip (F4SE/Plugins/BerryMentats.dll,
-# LICENSE and EXCEPTIONS), the .pdb beside it (not in it), and BerryMentats-<version>.sha256 (the zip's and the DLL's
-# hashes). Download it with `gh run download <run id> -n <artifact> -D <folder>`.
+# The artifact BerryMentats-<version>-<label>-<commit> holds, for Fallout 4, BerryMentats-<version>.zip
+# (F4SE/Plugins/BerryMentats.dll, LICENSE, EXCEPTIONS, and Zydis's and Zycore's own licenses as LICENSE-Zydis and
+# LICENSE-Zycore: both are in the DLL, and the MIT license asks for its text with every copy), the .pdb beside it (not in it), and
+# BerryMentats-<version>.sha256 (the zip's and the DLL's hashes); and for Skyrim Special Edition the same three as
+# BerryMentats-Skyrim-<version>, its DLL in SKSE/Plugins. Download it with
+# `gh run download <run id> -n <artifact> -D <folder>`.
 # Nothing here comes from a pull request or from another run's artifacts, and no cache is restored or saved. The
 # repository is private on the free plan, so there is no matrix and nothing runs twice.
 name: Package
@@ -87,7 +90,7 @@ jobs:
       github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       github.ref == 'refs/heads/main'
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 90  # both games, each with its CommonLib, and no cache
     permissions:
       contents: read
     steps:
@@ -103,7 +106,6 @@ jobs:
         with:
           xmake-version: '3.1.1'
 
-      # The Fallout 4 plugin only: the Skyrim build is not released yet (docs/SKYRIM-TO-TRY.md). Add it here when it is.
       - name: Configure
         shell: pwsh
         run: xmake f -y -m releasedbg -a x64 -p windows
@@ -118,9 +120,27 @@ jobs:
           & build/windows/x64/releasedbg/UnitTests.exe
           exit $LASTEXITCODE
 
-      # The zip is laid out for Fallout 4's Data folder. Python's zipfile writes it, with forward slashes and fixed
-      # timestamps; the .pdb stays beside the zip, never in it.
-      - name: Zip the plugin
+      # The Skyrim build, in a folder of its own. GITHUB_ACTIONS is hidden from CommonLibSSE-NG's xmake.lua, which
+      # otherwise downloads its prebuilt .lib when its pin is a release tag: what is released is built from source.
+      - name: Configure and build for Skyrim
+        shell: pwsh
+        run: |
+          Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
+          xmake f -c -y -m releasedbg -a x64 -p windows --game=skyrim -o build-skyrim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          xmake build -y
+          exit $LASTEXITCODE
+
+      - name: Unit tests for Skyrim
+        shell: pwsh
+        run: |
+          & build-skyrim/windows/x64/releasedbg/UnitTests.exe
+          exit $LASTEXITCODE
+
+      # Each zip is laid out for its game's Data folder. Python's zipfile writes it, with forward slashes and fixed
+      # timestamps; the .pdb stays beside the zip, never in it. Both DLLs have the same name, so each game's hashes are
+      # in a file of their own.
+      - name: Zip the plugins
         shell: bash
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
@@ -129,28 +149,34 @@ jobs:
           set -euo pipefail
           name=$(sed -n 's/^local NAME = "\([A-Za-z0-9_-]*\)"$/\1/p' xmake.lua)
           [ -n "$name" ] || { echo "::error::no NAME in xmake.lua"; exit 1; }
-          built=build/windows/x64/releasedbg
           mkdir -p "$OUT"
-          python -I - "$OUT/$name-$VERSION.zip" "$built/$name.dll" "$name" <<'PY'
+          package() {  # <the zip's name without .zip> <the script extender's folder in Data> <the build's folder>
+            local file=$1 folder=$2 built=$3
+            # the script extender loads only a DLL that exports its version block; one built without it links all the same
+            grep -q -a -F "${folder}Plugin_Version" "$built/$name.dll" || { echo "::error::$built/$name.dll has no ${folder}Plugin_Version: $folder won't load it"; exit 1; }
+            python -I - "$OUT/$file.zip" "$built/$name.dll" "$folder/Plugins/$name.dll" <<'PY'
           import sys, zipfile
-          zip_path, dll, name = sys.argv[1:4]
+          zip_path, dll, dll_arc = sys.argv[1:4]
           date = (2000, 1, 1, 0, 0, 0)
           with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-              for arc, src in ((f"F4SE/Plugins/{name}.dll", dll), ("LICENSE", "LICENSE"), ("EXCEPTIONS", "EXCEPTIONS")):
+              for arc, src in ((dll_arc, dll), ("LICENSE", "LICENSE"), ("EXCEPTIONS", "EXCEPTIONS"),
+                               ("LICENSE-Zydis", "lib/zydis/LICENSE"),
+                               ("LICENSE-Zycore", "lib/zydis/dependencies/zycore/LICENSE")):
                   info = zipfile.ZipInfo(arc, date)
                   info.compress_type = zipfile.ZIP_DEFLATED
                   info.external_attr = 0o644 << 16
                   with open(src, "rb") as f:
                       z.writestr(info, f.read())
           PY
-          cp -f "$built/$name.pdb" "$OUT/$name-$VERSION.pdb"
-          cd "$OUT"
-          # the zip's and the DLL's hashes, one file (the DLL's under the name it has in the game)
-          cp -f "$GITHUB_WORKSPACE/$built/$name.dll" "$name.dll"
-          sha256sum "$name-$VERSION.zip" "$name.dll" | tee "$name-$VERSION.sha256"
-          rm -f "$name.dll"
-          python -I -c "import sys, zipfile; print(*zipfile.ZipFile(sys.argv[1]).namelist(), sep=chr(10))" "$name-$VERSION.zip"  # no unzip in the runner's Git Bash
-          echo "PLUGIN=$name" >> "$GITHUB_ENV"
+            cp -f "$built/$name.pdb" "$OUT/$file.pdb"
+            # the zip's and the DLL's hashes, one file (the DLL's under the name it has in the game)
+            cp -f "$built/$name.dll" "$OUT/$name.dll"
+            (cd "$OUT" && sha256sum "$file.zip" "$name.dll" | tee "$file.sha256")
+            rm -f "$OUT/$name.dll"
+            python -I -c "import sys, zipfile; print(*zipfile.ZipFile(sys.argv[1]).namelist(), sep=chr(10))" "$OUT/$file.zip"  # no unzip in the runner's Git Bash
+          }
+          package "$name-$VERSION" F4SE build/windows/x64/releasedbg
+          package "$name-Skyrim-$VERSION" SKSE build-skyrim/windows/x64/releasedbg
 
       - name: Summary
         shell: bash
@@ -161,7 +187,12 @@ jobs:
           {
             echo "Artifact \`$ARTIFACT\`: download it with \`gh run download $GITHUB_RUN_ID -n $ARTIFACT -D <folder>\`."
             echo
-            sed 's/^/    /' "$OUT"/*.sha256
+            for hashes in "$OUT"/*.sha256; do
+              echo "$(basename "$hashes" .sha256):"
+              echo
+              sed 's/^/    /' "$hashes"
+              echo
+            done
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

@@ -1,0 +1,5 @@
+If the game hits an error, the log now gets a line saying where and when.
+While recording, the log also says if any calls were lost.
+It knows 1307 function names now, up from 930. A few old names are gone or point to another function, so check the names in your ini.
+The plugin now uses our own copy of CommonLibF4.
+There is now a Skyrim version too. It has its own page.

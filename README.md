@@ -10,8 +10,9 @@ what the engine actually runs rather than infer it from a decompile.
 
 It is a developer's tool. Download it from the releases here or from Nexus Mods, or build it from source
 (CONTRIBUTING.md). Version 0.1.0 was tested in Fallout 4 1.11.240 as a plugin of its own, next to other plugins' hooks.
-The Skyrim build is new and built from source only. It has passed its checks in Skyrim 1.7.104
-(docs/SKYRIM-TO-TRY.md lists them), but has not been released yet.
+Version 0.2.0 will be the first with the Skyrim build: once it is out, each release has a zip for each game, and the
+Skyrim one gets a Nexus page of its own, "Berry Mentats - Skyrim". The Skyrim build has passed its checks in Skyrim
+1.7.104 (docs/SKYRIM-TO-TRY.md lists them).
 
 A fan-made tool, not affiliated with or endorsed by Bethesda.
 
@@ -31,6 +32,7 @@ A fan-made tool, not affiliated with or endorsed by Bethesda.
 The plugin has the same name in both games, though mentats are a Fallout thing. The console command, the ini, the log
 and the CSV work as below, with these differences:
 
+- Its zip is `BerryMentats-Skyrim-X.Y.Z.zip` (from 0.2.0 on); `BerryMentats-X.Y.Z.zip` is Fallout 4's.
 - The DLL goes in `Data\SKSE\Plugins`, the ini and the names file beside it. The log and the CSV are in
   `Documents\My Games\Skyrim Special Edition\SKSE`.
 - It has a table of its own, 34 probes: `Main_Update`, `Actor_DoReset3D`, `AIProcess_Update3DModel`, the steps that
@@ -69,8 +71,6 @@ test plan asserts, the marks and how the plugin is built.
 
 ## Known issues
 
-- Probes picked by ID and stacking on other plugins' hooks are new and not yet tested in a game. `TaskQueue_Drain`,
-  which F4SE hooks, was refused before them and is now stacked on F4SE's hook.
 - A leaf function (one with no unwind data in the exe, such as `JobList_Wait`'s) can't be picked by ID: the exe gives
   no end to check its code against. The built-in table probes the ones read by hand.
 - A picked function's own code is checked for jumps back into its first bytes; another function's jumps into them are
@@ -111,5 +111,6 @@ Built with others' code:
 - [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) (`lib/commonlibsse-ng`), in the Skyrim build:
   GPL-3.0-or-later with the same two exceptions. `src/skyrim/game/CommonLibNames.h` is generated from its sources likewise.
 - [Zydis](https://github.com/zyantific/zydis) and [Zycore](https://github.com/zyantific/zycore-c) (`lib/zydis`), MIT:
-  the x64 decoder that checks a function's first instructions before a probe moves them. A binary release carries
-  their license texts (`lib/zydis/LICENSE`, `lib/zydis/dependencies/zycore/LICENSE`).
+  the x64 decoder that checks a function's first instructions before a probe moves them. From 0.2.0 on,
+  each release zip carries their license texts as `LICENSE-Zydis` and `LICENSE-Zycore` (`lib/zydis/LICENSE`,
+  `lib/zydis/dependencies/zycore/LICENSE`).
