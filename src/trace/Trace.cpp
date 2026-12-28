@@ -42,13 +42,15 @@ namespace Trace
 		using Probes::Kind;
 		using Probes::PROBES;
 
-		constexpr std::size_t MEMORY = 128 * 1024;  // the stubs' memory: two allocation granules, a stub for every probe there can be
-		// Its first bytes: the unwind data every stub's RUNTIME_FUNCTIONs point at (Stub::SAVE_UNWIND, Stub::WRAP_UNWIND).
+		constexpr std::size_t MEMORY = 256 * 1024;  // the stubs' memory: four allocation granules, a stub and a timed one for every probe there can be
+		// Its first bytes: the unwind data every stub's RUNTIME_FUNCTIONs point at (Stub::SAVE_UNWIND, WRAP_UNWIND, TIMED_UNWIND).
 		constexpr std::size_t SAVE_UNWIND_AT = 0;
 		constexpr std::size_t WRAP_UNWIND_AT = 32;
+		constexpr std::size_t TIMED_UNWIND_AT = 40;
 		constexpr std::size_t HEADER = 64;
-		static_assert(HEADER + CAPACITY * Stub::SIZE <= MEMORY);
-		static_assert(Stub::SAVE_UNWIND.size() <= WRAP_UNWIND_AT && WRAP_UNWIND_AT + Stub::WRAP_UNWIND.size() <= HEADER);
+		static_assert(HEADER + CAPACITY * (Stub::SIZE + Stub::TIMED_SIZE) <= MEMORY);
+		static_assert(Stub::SAVE_UNWIND.size() <= WRAP_UNWIND_AT && WRAP_UNWIND_AT + Stub::WRAP_UNWIND.size() <= TIMED_UNWIND_AT);
+		static_assert(TIMED_UNWIND_AT + Stub::TIMED_UNWIND.size() <= HEADER);
 		constexpr auto        STATUS_EVERY = std::chrono::seconds(10);
 		constexpr int         PATCH_TRIES = 50;   // a thread caught inside a prologue moves on within a millisecond or two
 
@@ -57,19 +59,38 @@ namespace Trace
 		std::atomic<std::uint32_t>                 mainThread{ 0 };
 		std::atomic<const volatile std::uint32_t*> frameCount{ nullptr };
 
+		// Where a probe goes in and what its stub runs: Prepare's first half, per kind.
+		struct Site
+		{
+			std::uintptr_t                          at = 0;    // the place patched
+			std::uintptr_t                          next = 0;  // where the stub goes on
+			std::array<std::uint8_t, Stub::MAX_MOVED> moved{};
+			std::size_t                             movedSize = 0;
+			std::uint32_t                           ripDisps = 0;
+			std::size_t                             guard = 0;
+			std::string                             stacked;  // whose hook it goes in on top of
+		};
+
 		struct State
 		{
 			bool           in = false;  // patched (a mark: always)
-			std::string    refused;     // why it can't be, once asked
+			std::string    refused;     // why it can't be, once asked (one that is in: why it couldn't be switched)
 			std::uintptr_t stub = 0;    // its stub, once written
 			bool           unwound = false;  // its stub's RUNTIME_FUNCTIONs given to the system (RtlAddFunctionTable)
 			std::string    stacked;          // in on top of another module's hook: whose (empty: on the game's own code)
-			std::uintptr_t at = 0;           // the place patched
-			std::uintptr_t under = 0;        // stacked: where that hook leads
+			// Timing (Stub::BuildTimed): a second stub beside the first, and the place's jump goes to one or the other. A stub
+			// that has been in use is never written again: a thread may be in it still, however long ago the jump moved on.
+			Site           site;                 // where it is in: read once, for our own jump is there from then on
+			std::uintptr_t timedStub = 0;
+			bool           timed = false;        // the timed stub is the one in use
+			bool           stubUsed = false, timedStubUsed = false;
+			bool           orderedBefore = false;  // in the ring before it was timed
+			std::uint64_t  timedFrom = 0, timedTo = 0;  // the clock when the timed stub last took over and when it was taken out (Timing::Window)
 		};
 		std::array<State, CAPACITY> states{};  // main thread; by probe number: the built-in table's, then the picked ones
 		// Each stub's ranges with unwind data: its save, and a wrap's frame (RtlAddFunctionTable keeps a pointer: they stay).
-		std::array<RUNTIME_FUNCTION, 2 * CAPACITY> functions{};
+		// After those, each timed stub's one.
+		std::array<RUNTIME_FUNCTION, 3 * CAPACITY> functions{};
 
 		Picks::Table      picks;  // added to on the main thread, read by Record on any
 		Picks::LocalNames localNames;
@@ -157,38 +178,39 @@ namespace Trace
 		}
 
 		// What every stub calls (Stub.h), on whatever thread the engine ran the probed code. No lock, no allocation. A wrap's
-		// stub calls it again as the function returns, with Stub::EXIT in a_probe: that row's extra is 1 (0 as it entered).
-		void Record(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8, std::uint64_t a_r9, std::uint64_t a_caller)
+		// stub calls it again as the function returns, with Stub::EXIT in a_probe: that row's extra is 1 (0 as it entered). A
+		// timed stub does too, and passes Stub::TIMED as the function is entered. What it is returned then (Stub::TAKEN and the
+		// row's tag) it passes in a_rcx at the exit, so both rows have one tag and the filter treats them alike. The stub says
+		// which row it is, not the probe's state: a switched probe's old stub may still be running.
+		std::uint64_t Record(std::uint32_t a_probe, std::uint64_t a_rcx, std::uint64_t a_rdx, std::uint64_t a_r8, std::uint64_t a_r9, std::uint64_t a_caller)
 		{
 			const bool returned = (a_probe & Stub::EXIT) != 0;
-			const auto i = a_probe & ~Stub::EXIT;
+			const auto i = a_probe & ~(Stub::EXIT | Stub::TIMED);
 			if (i >= CAPACITY || !recorder.Selected(i)) {
-				return;
+				return 0;
 			}
+			// The clock is read last on the way in and first on the way out: as little of this as can be is in a call's time.
+			auto       time = returned ? Ticks() : 0;
 			const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
-			const auto time = Ticks();
-			if (i >= COUNT) {
-				// A picked probe: an entry probe whose tag is rcx's low 32 bits (Picks.h).
-				if (!returned) {
-					NoteThread(i, thread, thread == mainThread.load(std::memory_order_relaxed), 0, a_caller, time);
-				}
-				recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), static_cast<std::uint32_t>(a_rcx), 0, time, a_caller);
-				return;
-			}
+			const bool main = thread == mainThread.load(std::memory_order_relaxed);
 			if (PapyrusMarks::Is(i)) {
-				// Every script's Debug.Trace comes by here; only a mark leaves a row (its string argument is in r9).
-				if (const auto mark = PapyrusMarks::Take(a_r9)) {
-					recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), *mark, 0, time, a_caller);
+				// Every script's Debug.Trace comes by here; only a mark leaves a row (its string argument is in r9), and none as it returns.
+				if (const auto mark = returned ? std::nullopt : PapyrusMarks::Take(a_r9)) {
+					recorder.Record(i, Frame32(), thread, main, *mark, 0, Ticks(), a_caller);
 				}
-				return;
+				return 0;
 			}
-			const auto& probe = PROBES[i];
-			const auto  tag = returned ? 0 : Pick(probe.tag, a_rcx, a_rdx, a_r8, a_r9);
-			const auto  extra = probe.kind == Kind::kWrap ? (returned ? 1u : 0u) : Pick(probe.extra, a_rcx, a_rdx, a_r8, a_r9);
+			const auto builtin = i < COUNT ? &PROBES[i] : nullptr;
+			// A picked probe is an entry probe whose tag is rcx's low 32 bits (Picks.h); so is a return's, as its stub passes it.
+			const auto tag = returned || !builtin ? static_cast<std::uint32_t>(a_rcx) : Pick(builtin->tag, a_rcx, a_rdx, a_r8, a_r9);
+			const bool pairs = returned || (a_probe & Stub::TIMED) != 0 || (builtin && builtin->kind == Kind::kWrap);
+			const auto extra = pairs ? (returned ? 1u : 0u) : (builtin ? Pick(builtin->extra, a_rcx, a_rdx, a_r8, a_r9) : 0u);
 			if (!returned) {
-				NoteThread(i, thread, thread == mainThread.load(std::memory_order_relaxed), tag, a_caller, time);
+				NoteThread(i, thread, main, tag, a_caller, Ticks());  // before the clock is read for the row, so not in its time
+				time = Ticks();
 			}
-			recorder.Record(i, Frame32(), thread, thread == mainThread.load(std::memory_order_relaxed), tag, extra, time, returned ? 0 : a_caller);
+			recorder.Record(i, Frame32(), thread, main, tag, extra, time, returned ? 0 : a_caller);
+			return Stub::TAKEN | tag;
 		}
 
 		std::uintptr_t ImageBase()
@@ -429,6 +451,7 @@ namespace Trace
 		{
 			Applied     applied = Applied::kFailed;
 			std::size_t busyPatch = SIZE_MAX;  // kBusy, kChanged: the patch (SIZE_MAX: a thread not stopped, or a new one)
+			std::uint64_t at = 0;                // kDone: the clock with every thread stopped and the patches written
 		};
 
 		// The game's threads, listed by the kernel into memory of our own (NtQuerySystemInformation): no allocation, no
@@ -555,6 +578,7 @@ namespace Trace
 					std::memcpy(reinterpret_cast<void*>(patch.at), patch.bytes.data(), patch.size);
 					FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(patch.at), patch.size);
 				}
+				out.at = Ticks();
 			}
 			for (const auto thread : stopped) {
 				ResumeThread(thread);
@@ -597,17 +621,20 @@ namespace Trace
 			}
 		}
 
-		// Where a probe goes in and what its stub runs: Prepare's first half, per kind.
-		struct Site
+		// Likewise a timed stub's one stretch.
+		void UnwindTimed(std::size_t a_i, std::uintptr_t a_stub, const Stub::Code& a_code)
 		{
-			std::uintptr_t                          at = 0;    // the place patched
-			std::uintptr_t                          next = 0;  // where the stub goes on
-			std::array<std::uint8_t, Stub::MAX_MOVED> moved{};
-			std::size_t                             movedSize = 0;
-			std::uint32_t                           ripDisps = 0;
-			std::size_t                             guard = 0;
-			std::string                             stacked;  // whose hook it goes in on top of
-		};
+			const auto rva = static_cast<DWORD>(a_stub - memory);
+			auto&      entry = functions[2 * CAPACITY + a_i];
+			if (entry.EndAddress != 0) {
+				return;  // given already: a stub written again is as long as before
+			}
+			entry = { .BeginAddress = rva + a_code.wrapBegin, .EndAddress = rva + a_code.wrapEnd, .UnwindData = static_cast<DWORD>(TIMED_UNWIND_AT) };
+			if (!RtlAddFunctionTable(&entry, 1, memory)) {
+				entry = {};
+				host->Warn(std::format("EngineTrace: {}'s timed stub has no unwind data (RtlAddFunctionTable failed): an exception through it ends the game", NameOf(a_i)));
+			}
+		}
 
 		// An entry's or a wrap's start that isn't the game's bytes: another plugin's hook's jump, stacked on (the stub goes
 		// on where it went: Decode::StackOn), or a refusal naming what is there.
@@ -723,54 +750,85 @@ namespace Trace
 			return {};
 		}
 
-		// Probe a_i's stub written and its patch made ready; or why not (the game's bytes not there, no room, out of reach).
-		std::string Prepare(std::size_t a_i, Patch& a_patch)
+		// What the probed place holds when it leads to a_stub: a slot's pointer, or a call or jump of five bytes. Its size, or 0
+		// when that is out of a jump's reach.
+		std::size_t Lead(Kind a_kind, std::uintptr_t a_at, std::uintptr_t a_stub, std::array<std::uint8_t, 8>& a_out)
+		{
+			if (a_kind == Kind::kSlot) {
+				std::memcpy(a_out.data(), &a_stub, sizeof(a_stub));
+				return sizeof(a_stub);
+			}
+			const auto branch = a_kind == Kind::kCall ? Stub::CallTo(a_at, a_stub) : Stub::Jump(a_at, a_stub);
+			if (!branch) {
+				return 0;
+			}
+			std::memcpy(a_out.data(), branch->data(), branch->size());
+			return branch->size();
+		}
+
+		// Probe a_i's stub (a_timed: its timed one) written and its patch made ready; or why not (the game's bytes not there,
+		// no room, out of reach). One already in is switched: what its stub runs is as it was read then, and the patch is
+		// made only over our own jump to the stub in use, not over a hook another plugin has put there since.
+		std::string Prepare(std::size_t a_i, bool a_timed, Patch& a_patch)
 		{
 			const auto kind = a_i < COUNT ? PROBES[a_i].kind : Kind::kEntry;
 			if (kind == Kind::kMark) {
 				return {};
 			}
-			Site site;
-			if (auto why = a_i < COUNT ? BuiltInSite(PROBES[a_i], site) : PickedSite(picks.At(a_i - COUNT), site); !why.empty()) {
-				return why;
-			}
-
 			auto& state = states[a_i];
-			if (state.stub == 0) {
-				if (memoryUsed + Stub::SIZE > MEMORY) {
+			if (!state.in) {
+				Site site;
+				if (auto why = a_i < COUNT ? BuiltInSite(PROBES[a_i], site) : PickedSite(picks.At(a_i - COUNT), site); !why.empty()) {
+					return why;
+				}
+				state.site = site;
+				state.stacked = site.stacked;
+			}
+			const auto& site = state.site;
+
+			auto&      stub = a_timed ? state.timedStub : state.stub;
+			const auto size = a_timed ? Stub::TIMED_SIZE : Stub::SIZE;
+			if (stub == 0) {
+				if (memoryUsed + size > MEMORY) {
 					return std::format("no room for its stub ({} of {} bytes used)", memoryUsed, MEMORY);
 				}
-				state.stub = memory + memoryUsed;
-				memoryUsed += Stub::SIZE;
+				stub = memory + memoryUsed;
+				memoryUsed += size;
 			}
-			const Stub::Place place{ .stub = state.stub, .movedFrom = site.at, .ripDisps = site.ripDisps };
-			const auto code = Stub::Build(static_cast<std::uint32_t>(a_i), reinterpret_cast<std::uintptr_t>(&recorder.on), reinterpret_cast<std::uintptr_t>(&Record),
-				{ site.moved.data(), site.movedSize }, site.next, place, kind == Kind::kWrap);
-			if (!code) {
-				return "its stub can't be built here (a moved read out of reach)";
+			if (!(a_timed ? state.timedStubUsed : state.stubUsed)) {
+				const Stub::Place place{ .stub = stub, .movedFrom = site.at, .ripDisps = site.ripDisps };
+				const auto        number = static_cast<std::uint32_t>(a_i);
+				const auto        on = reinterpret_cast<std::uintptr_t>(&recorder.on);
+				const auto        record = reinterpret_cast<std::uintptr_t>(&Record);
+				const std::span   moved{ site.moved.data(), site.movedSize };
+				const auto code = a_timed ? Stub::BuildTimed(number, on, record, moved, site.next, place) : Stub::Build(number, on, record, moved, site.next, place, kind == Kind::kWrap);
+				if (!code) {
+					return "its stub can't be built here (a moved read out of reach)";
+				}
+				std::memcpy(reinterpret_cast<void*>(stub), code->bytes.data(), code->size);
+				FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(stub), code->size);
+				if (a_timed) {
+					UnwindTimed(a_i, stub, *code);
+				} else {
+					Unwind(a_i, stub, *code);
+				}
 			}
-			std::memcpy(reinterpret_cast<void*>(state.stub), code->bytes.data(), code->size);
-			FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(state.stub), code->size);
-			Unwind(a_i, state.stub, *code);
 
 			a_patch.probe = a_i;
 			a_patch.at = site.at;
-			a_patch.guard = site.guard;
-			state.stacked = site.stacked;
-			state.at = site.at;
-			state.under = site.stacked.empty() ? 0 : site.next;
-			if (kind == Kind::kSlot) {
-				std::memcpy(a_patch.bytes.data(), &state.stub, sizeof(state.stub));
-				a_patch.size = sizeof(state.stub);
-			} else {
-				const auto branch = kind == Kind::kCall ? Stub::CallTo(a_patch.at, state.stub) : Stub::Jump(a_patch.at, state.stub);
-				if (!branch) {
-					return "the stub is out of a jump's reach";
-				}
-				std::memcpy(a_patch.bytes.data(), branch->data(), branch->size());
-				a_patch.size = branch->size();
+			a_patch.guard = state.in ? 0 : site.guard;  // switched: one jump of ours for another, nothing of the game's moves
+			a_patch.size = Lead(kind, site.at, stub, a_patch.bytes);
+			if (a_patch.size == 0) {
+				return "the stub is out of a jump's reach";
 			}
 			std::memcpy(a_patch.was.data(), reinterpret_cast<const void*>(a_patch.at), a_patch.size);
+			if (state.in) {
+				std::array<std::uint8_t, 8> ours{};
+				Lead(kind, site.at, state.timed ? state.timedStub : state.stub, ours);
+				if (ours != a_patch.was) {
+					return "it is in, but another plugin has hooked the same place since, over its jump";
+				}
+			}
 			return {};
 		}
 
@@ -796,9 +854,18 @@ namespace Trace
 
 		std::string_view KindOf(std::size_t a_i) { return Probes::KindName(a_i < COUNT ? PROBES[a_i].kind : Kind::kEntry); }
 
-		// The probes not in yet, put in: each checked, then all patched at once. A probe a thread keeps standing in through
-		// PATCH_TRIES tries is refused by itself and the rest tried again. What was done, for the reply.
-		std::string Put(std::span<const std::size_t> a_probes)
+		// Which of its stubs a probe is to have: the one it has (a new one's plain), its timed one, or its plain one.
+		enum class Want
+		{
+			kAsIs,
+			kTimed,
+			kPlain,
+		};
+
+		// The probes not in yet, put in, and with kTimed or kPlain those in with the other stub switched: each checked, then all
+		// patched at once. A probe a thread keeps standing in through PATCH_TRIES tries is refused by itself and the rest tried
+		// again (one that was in stays as it was). What was done, for the reply.
+		std::string Put(std::span<const std::size_t> a_probes, Want a_want = Want::kAsIs)
 		{
 			if (frameCount.load() == nullptr) {
 				frameCount = Game::FrameCount();
@@ -811,6 +878,7 @@ namespace Trace
 				}
 				std::memcpy(reinterpret_cast<void*>(memory + SAVE_UNWIND_AT), Stub::SAVE_UNWIND.data(), Stub::SAVE_UNWIND.size());
 				std::memcpy(reinterpret_cast<void*>(memory + WRAP_UNWIND_AT), Stub::WRAP_UNWIND.data(), Stub::WRAP_UNWIND.size());
+				std::memcpy(reinterpret_cast<void*>(memory + TIMED_UNWIND_AT), Stub::TIMED_UNWIND.data(), Stub::TIMED_UNWIND.size());
 				memoryUsed = HEADER;
 			}
 			recorder.MakeRing();
@@ -819,7 +887,8 @@ namespace Trace
 			std::size_t        refused = 0;
 			for (const auto i : a_probes) {
 				auto& state = states[i];
-				if (state.in) {
+				const bool timed = a_want == Want::kTimed;
+				if (state.in && (a_want == Want::kAsIs || state.timed == timed)) {
 					continue;
 				}
 				if (i < COUNT && PROBES[i].kind == Kind::kMark) {
@@ -827,7 +896,7 @@ namespace Trace
 					continue;
 				}
 				Patch patch;
-				if (auto why = Prepare(i, patch); !why.empty()) {
+				if (auto why = Prepare(i, timed, patch); !why.empty()) {
 					Refuse(i, std::move(why));
 					++refused;
 					continue;
@@ -856,18 +925,31 @@ namespace Trace
 			for (const auto& patch : patches) {
 				auto& state = states[patch.probe];
 				if (outcome.applied == Applied::kDone) {
+					const bool wasIn = state.in;
+					const bool timed = a_want == Want::kTimed;
+					if (timed) {
+						state.timedFrom = outcome.at;
+					} else if (state.timed) {
+						state.timedTo = outcome.at;
+					}
+					state.timed = timed;
+					(timed ? state.timedStubUsed : state.stubUsed) = true;
 					state.in = true;
 					state.refused.clear();
 					const auto i = patch.probe;
+					if (wasIn) {
+						host->Info(std::format("EngineTrace: {} {}", NameOf(i), timed ? "is timed from now on" : "is no longer timed"));
+						continue;
+					}
 					std::string how;
 					if (!state.stacked.empty()) {
 						how = std::format(", stacked on {}", state.stacked);
 					} else if (i >= COUNT || PROBES[i].kind == Kind::kEntry || PROBES[i].kind == Kind::kWrap) {
-						how = std::format(", {} bytes moved", patch.guard);
+						how = std::format(", {} bytes moved", state.site.movedSize);
 					} else if (PROBES[i].kind == Kind::kSlot) {
 						how = std::format(", slot 0x{:X}", PROBES[i].at);
 					}
-					host->Info(std::format("EngineTrace: {} put in ({} {}{})", NameOf(i), KindOf(i), WhereOf(i), how));
+					host->Info(std::format("EngineTrace: {} put in ({} {}{}{})", NameOf(i), KindOf(i), WhereOf(i), how, timed ? ", timed" : ""));
 				} else {
 					Refuse(patch.probe, outcome.applied == Applied::kBusy ? std::format("a thread of the game could not be stopped, or kept starting, through {} tries", PATCH_TRIES) :
 					                                                        "its page could not be made writable, or the game's threads could not be listed");
@@ -1099,7 +1181,8 @@ namespace Trace
 				} else if (state.in && !state.stacked.empty()) {
 					note = std::format(" (stacked on {})", state.stacked);
 				}
-				out += std::format("{}{} {} {} {}{}{}", out.empty() ? "" : "; ", NameOf(i), KindOf(i), WhereOf(i), StateOf(i), note, recorder.Ordered(i) ? " ordered" : "");
+				out += std::format("{}{} {} {} {}{}{}{}", out.empty() ? "" : "; ", NameOf(i), KindOf(i), WhereOf(i), StateOf(i), note, recorder.Ordered(i) ? " ordered" : "",
+					state.timed ? " timed" : "");
 			}
 			return out;
 		}
@@ -1144,8 +1227,8 @@ namespace Trace
 				out.stubs = { memory, memory != 0 ? memory + MEMORY : 0 };
 				out.self = reinterpret_cast<std::uintptr_t>(&Record);
 				for (const auto& state : states) {
-					if (state.in && state.at != 0) {
-						out.placed.push_back({ state.at, state.under });
+					if (state.in && state.site.at != 0) {
+						out.placed.push_back({ state.site.at, state.site.stacked.empty() ? 0 : state.site.next });
 					}
 				}
 				return out;
@@ -1171,7 +1254,7 @@ namespace Trace
 
 		constexpr std::string_view USAGE =
 			"error: usage: enginetrace [status] | on [probe, ID or name,...|all] | off | dump | clear | list | only <formid>|players|all | ring <probe,...|all|default|none> | "
-			"order <a> <b> [same] | between <span> <probe,...> | time | threads | callers | names | hooks | report | timeline";
+			"order <a> <b> [same] | between <span> <probe,...> | time [probe,...|off] | threads | callers | names | hooks | report | timeline";
 	}
 
 	void Init(Host& a_host, std::uint32_t a_mainThread)
@@ -1349,14 +1432,123 @@ namespace Trace
 			if (!error.empty() || !inside) {
 				return error;
 			}
-			if (span >= COUNT || (PROBES[span].kind != Kind::kWrap && !(PROBES[span].kind == Kind::kMark && PROBES[span].mark == MarkId::kFrame))) {
+			const bool timed = span < CAPACITY && states[span].timed;
+			if (!timed && (span >= COUNT || (PROBES[span].kind != Kind::kWrap && !(PROBES[span].kind == Kind::kMark && PROBES[span].mark == MarkId::kFrame)))) {
 				constexpr bool frameMark = Probes::MarkIn(PROBES, MarkId::kFrame) < COUNT;
-				return std::format("error: {} has no begin and end rows ({})", words[1].text, frameMark ? "a wrap probe, or f4mp_frame" : "a wrap probe");
+				return std::format("error: {} has no begin and end rows ({}, or one timed with enginetrace time)", words[1].text, frameMark ? "a wrap probe, f4mp_frame" : "a wrap probe");
 			}
-			const auto taken = recorder.Take();
+			auto taken = recorder.Take();
+			if (timed) {  // its rows from before it was timed are no pairs
+				std::erase_if(taken.rows, [&](const Row& a_row) { return a_row.probe == span && a_row.time < states[span].timedFrom; });
+			}
 			const auto between = Inside(taken.rows, span, *inside);
 			return Trace::Describe(between, words[1].text, between.firstProbe ? NameOf(*between.firstProbe) : std::string_view{}, taken.evidence);
 		}
 		return std::string{ USAGE };
+	}
+
+	std::vector<Timing::Window> Timing::Windows()
+	{
+		std::vector<Window> out;
+		for (std::size_t i = 0; i < Probed(); ++i) {
+			const auto& state = states[i];
+			const auto  probe = static_cast<std::uint16_t>(i);
+			if (state.timedFrom != 0) {
+				Window window{ .probe = probe, .from = state.timedFrom };
+				if (!state.timed) {
+					window.to = state.timedTo;
+				}
+				out.push_back(window);
+			} else if (state.in && i < COUNT && PROBES[i].kind == Kind::kWrap) {
+				out.push_back({ .probe = probe });
+			} else if (state.in && i < COUNT && PROBES[i].kind == Kind::kMark && PROBES[i].mark == MarkId::kFrame) {
+				out.push_back({ .probe = probe, .sameTag = false });
+			}
+		}
+		return out;
+	}
+
+	bool Timing::Timed(std::size_t a_probe)
+	{
+		return a_probe < CAPACITY && states[a_probe].in && (states[a_probe].timed || (a_probe < COUNT && PROBES[a_probe].kind == Kind::kWrap));
+	}
+
+	std::string Timing::Start(std::span<const std::size_t> a_probes)
+	{
+		// A wrap and the frame mark have both rows already: put in as `on` does. Another mark is a point in time.
+		std::vector<std::size_t> stubs, asTheyAre;
+		std::string              refused;
+		std::size_t              refusals = 0, works = 0;
+		const auto               refuse = [&](std::size_t a_i, std::string_view a_why) {
+            ++refusals;
+            refused += std::format("; {} refused: {}", NameOf(a_i), a_why);
+		};
+		for (const auto i : a_probes) {
+			if (i < COUNT && PROBES[i].kind == Kind::kMark && PROBES[i].mark != MarkId::kFrame) {
+				refuse(i, "a mark is one point, with no return to time");
+			} else if (i < COUNT && (PROBES[i].kind == Kind::kMark || PROBES[i].kind == Kind::kWrap)) {
+				asTheyAre.push_back(i);
+			} else {
+				stubs.push_back(i);
+			}
+		}
+		std::string failed;  // a whole failure's words (no memory for stubs)
+		if (!asTheyAre.empty()) {
+			failed = Put(asTheyAre);
+		}
+		if (!stubs.empty()) {
+			for (const auto i : stubs) {
+				if (!states[i].timed) {
+					states[i].orderedBefore = recorder.Ordered(i);
+				}
+			}
+			failed = Put(stubs, Want::kTimed);
+		}
+		const auto use = [&](std::size_t a_i, bool a_ok) {
+			if (!a_ok) {
+				refuse(a_i, states[a_i].refused.empty() ? std::string_view{ failed } : std::string_view{ states[a_i].refused });
+				return;
+			}
+			++works;
+			recorder.Select(a_i, true);
+			recorder.Order(a_i, true);
+		};
+		for (const auto i : asTheyAre) {
+			use(i, states[i].in);
+		}
+		for (const auto i : stubs) {
+			use(i, states[i].timed);
+		}
+		if (works == 0) {
+			return std::format("error: nothing timed{}", refused);
+		}
+		recorder.on.store(1);
+		nextStatus = std::chrono::steady_clock::now() + STATUS_EVERY;
+		host->Info(std::format("EngineTrace: timing {} probes ({})", works, Status()));
+		return std::format("timed={} refused={} {}{}", works, refusals, Status(), refused);
+	}
+
+	std::string Timing::Stop()
+	{
+		std::vector<std::size_t> list;
+		for (std::size_t i = 0; i < Probed(); ++i) {
+			if (states[i].timed) {
+				list.push_back(i);
+			}
+		}
+		if (!list.empty()) {
+			Put(list, Want::kPlain);
+		}
+		std::string still;
+		std::size_t left = 0;
+		for (const auto i : list) {
+			if (states[i].timed) {
+				++left;
+				still += std::format("; {} is still timed: {}", NameOf(i), states[i].refused);
+			} else {
+				recorder.Order(i, states[i].orderedBefore);
+			}
+		}
+		return std::format("untimed={} left={} {}{}", list.size() - left, left, Status(), still);
 	}
 }

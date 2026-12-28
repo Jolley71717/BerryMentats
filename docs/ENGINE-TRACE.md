@@ -195,6 +195,69 @@ finds the slot already claimed, or holding a newer row (it was preempted while t
 and counts it as `lost`, so no row is ever made of two calls. `clear` starts a new generation, so a write still in
 flight from before it can't land in the cleared ring.
 
+### Timing
+
+`enginetrace time <probe,...>` says how long calls take. A timed probe has a stub of another kind (`src/trace/Stub.h`,
+BuildTimed) that records as the function is entered (a row with extra 0) and again as it returns (extra 1), on the same
+thread. Entry, call and slot probes can all be timed, picked ones too, and a function that starts with another plugin's
+hook (its time is then the hook's and the function's together). `JobList_MainStep`, a wrap, and `f4mp_frame` have both
+rows already and are only read. Any other mark is refused: it is one point in time.
+
+The timed stub makes a frame of its own (328 bytes), copies the caller's shadow space and 16 stack arguments into it,
+and calls the moved instructions from there. So a first instruction such as `mov [rsp+8],rbx`, which a wrap can't have,
+finds what it expects. Every volatile register is kept on the way in and on the way out. The whole stretch has unwind
+data, so an exception goes through it to the game's own handler. Off, it reads one byte as any stub does, and makes no
+frame.
+
+A probe that is in already is switched: its timed stub is written beside the plain one, and the jump (or the call, or
+the slot) is pointed at it with every other thread stopped, as any patch is made. The old stub is left as it is, since a
+thread may still be in it. The switch is made only over the trace's own jump. When another plugin has hooked the same
+place since, it is refused with that reason and the probe stays as it was. `time off` switches back the same way.
+
+While a probe is timed, its two rows carry the probe's usual tag, and its table `extra` (a quest's stage) is not recorded.
+Each call is two rows and counts twice in `calls=` and `main=` of the dump and the 10-second line, as a wrap's always has.
+`between` takes a timed probe as its span.
+
+The reply is made from the ring's rows, a part each for the header, every timed probe and the five slowest frames:
+
+```
+time timed=2 rows=5120 frames=310 dropped=0 lost=0
+Actor_Reset3DRun calls=12 total=30.10ms own=21.40ms avg=2.51ms worst=9.80ms frame=4533 tag=FF000801 unfinished=0 cut=0
+slow frame 4533: 24.10ms from its first row to its last (61 rows), of it Actor_Reset3DRun calls=2 own=12.20ms main=12.20ms
+```
+
+- `own`: the total less the timed calls made inside it, on its thread. What it called that isn't timed is in it.
+- `worst`: the longest call, with the frame it began in and its tag.
+- `unfinished`: entered, with no return in the ring. It was still running, an exception went through it, recording was
+  turned off in between, or it ran too near the end of its stack to be timed. Its time is not guessed.
+- `cut`: a return whose entry the ring no longer has.
+- A slow frame is measured from its first row to its last, of any probe on any thread. That is a weak measure: the frame
+  began before its first row and went on after its last. With few probes on, a slow frame can look short. Its
+  list holds the calls that began in it. `main` is the part on the main thread. Other threads run beside it, so the parts
+  can add up to more than the frame.
+- When the ring dropped or lost rows the reply says so, and the figures are of the calls still whole in it. A lost row can
+  also pair a call wrongly, so ask again over a whole ring before trusting a single `worst`.
+
+What the times hold:
+
+- The clock (QueryPerformanceCounter) goes in steps, 0.1 microseconds on most PCs. A single call shorter than that reads 0 or
+  one step. The average over many is right.
+- The recorder's own work. A function that does nothing reads as the time between the entry's clock and the return's, which
+  holds the ring's write and the copy of the arguments. Every timed call nested in another adds its whole cost to the
+  outer one's time. Both are well under a microsecond, but not small beside a small function. Time a few functions, not
+  the busiest ones.
+
+The unit tests measure it and print it (`COST` lines in the Windows build's log): a call through a plain and through a
+timed stub with recording off, on, and on with the row's clock and caller, and what a timed call of a function that does
+next to nothing reads.
+
+Limits, none of which the trace can see for itself:
+
+- A function with more than 16 stack arguments (20 in all) would read wrong ones. Don't time one.
+- Code that reads its own return address, to see who called it, finds the stub's.
+- Two calls of one function with one tag, the inner one left by an exception: the inner gets the outer's return, and
+  the outer is the one counted as unfinished.
+
 ### Safety
 
 - Before every patch a built-in probe's place is checked against 1.11.240: the moved bytes, the call's target, the
@@ -209,7 +272,7 @@ flight from before it can't land in the cleared ring.
   since, a live one that couldn't be stopped, or one stopped inside the instructions being moved means everything is
   resumed and tried again, up to 50 times. A probe a thread keeps standing in is then refused by itself and the rest
   are put in. Between suspend and resume only system calls run.
-- The stubs live in 128 KB of the trace's own, allocated near the game's code. F4SE's trampoline holds only the
+- The stubs live in 256 KB of the trace's own, allocated near the game's code. F4SE's trampoline holds only the
   plugin's frame call (below).
 - Each stub's framed stretches have x64 unwind data (RtlAddFunctionTable). The exception dispatch, debuggers and a
   crash dump's walker step from inside the recorder over the stub to the engine's caller (the unit tests walk one).
@@ -244,7 +307,10 @@ then, on the main thread.
 | `enginetrace only <formid>\|players\|all` | actor probes' calls for one actor, for the players (["The players filter"](#the-players-filter)), or everyone's. Probes whose tag is no actor (quests, job lists) and marks are never filtered |
 | `enginetrace ring <probe,...\|all\|default\|none>` | which probes' calls become ring rows (`default`: the table's `ordered` ones). Busy probes (`JobList_Wait`, 39 callers, many a frame; `Actor_Update`; the movement probes) are counted only: named here, they fill the ring in seconds |
 | `enginetrace order <a> <b> [same]` | over the ring: in each frame (with `same`, each frame and actor) where both ran, whether a's first call came before b's: `order a<b groups= held= broke= onlyA= onlyB= firstBroke= dropped= lost= verdict=` |
-| `enginetrace between <span> <probe,...>` | over the ring: the listed probes' rows inside each of the span probe's spans, entered (extra 0) to returned (extra 1), on the thread that ran the span: `between span spans= inside= concurrent= split= open= stale= threads= onMain= firstInside= firstProbe= dropped= lost= verdict=`. The span is a wrap probe (`JobList_MainStep`, on the JobListManager thread) or `f4mp_frame` (on the main thread) |
+| `enginetrace between <span> <probe,...>` | over the ring: the listed probes' rows inside each of the span probe's spans, entered (extra 0) to returned (extra 1), on the thread that ran the span: `between span spans= inside= concurrent= split= open= stale= threads= onMain= firstInside= firstProbe= dropped= lost= verdict=`. The span is a wrap probe (`JobList_MainStep`, on the JobListManager thread) or `f4mp_frame` (on the main thread), or a probe timed with `time` |
+| `enginetrace time [status]` | how long the timed probes' calls took, over the ring, and the slowest frames (["Timing"](#timing)) |
+| `enginetrace time <probe,...>` | times these probes (names or IDs as `on` takes them): puts them in or switches them, has the ring keep them, and records. `timed= refused=`, the status, and why each refused one was |
+| `enginetrace time off` | the timed probes are plain ones again; the rows stay, and `time` still reads them. `untimed= left=` and the status |
 | `enginetrace hooks [dll\|memory\|all]` | what of the game's code other DLLs have changed, by DLL; with one named, each place (["What other DLLs changed"](#what-other-dlls-changed)) |
 | `enginetrace threads [probe,...]` | which threads ran each probe, and what is unusual in that, worst first (["Threads and callers"](#threads-and-callers)). No list: the probes called so far |
 | `enginetrace threads expect <probe,...> main\|other\|one` | what should hold of a probe's thread: every call that breaks it is counted from then on. `threads expect` alone gives the counts and the verdict, `threads expect clear` forgets them all |

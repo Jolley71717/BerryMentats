@@ -3,6 +3,7 @@
 #include "trace/Host.h"
 #include "trace/Mark.h"
 #include "trace/Probes.h"
+#include "trace/Threads.h"
 
 #include "game/Info.h"
 
@@ -631,6 +632,7 @@ namespace Trace::Report
 			std::map<std::uint32_t, ThreadRows>     threads;
 			std::map<std::uint64_t, std::uint64_t>  callers;  // by address
 			std::uint64_t                           rows = 0;
+			bool                                    returns = false;  // has a return's row: a wrap, or timed
 		};
 
 		template <class T>
@@ -703,6 +705,7 @@ namespace Trace::Report
 			if (row.probe < tallies.size()) {
 				auto& tally = tallies[row.probe];
 				++tally.rows;
+				tally.returns = tally.returns || Threads::IsReturn(row);
 				auto& thread = tally.threads[row.thread];
 				thread = { .thread = row.thread, .main = row.main, .rows = thread.rows + 1 };
 				if (row.caller != 0) {
@@ -725,7 +728,7 @@ namespace Trace::Report
 			const auto& tally = tallies[i];
 			Probe       probe{ .name = std::string{ a_core.NameOf(i) }, .kind = std::string{ Probes::KindName(known ? known->kind : Probes::Kind::kEntry) }, .where = a_core.WhereOf(i),
 				      .state = state };
-			probe.both = known && (known->kind == Probes::Kind::kWrap || (known->kind == Probes::Kind::kMark && known->mark == MarkId::kFrame));
+			probe.both = tally.returns || (known && (known->kind == Probes::Kind::kWrap || (known->kind == Probes::Kind::kMark && known->mark == MarkId::kFrame)));
 			probe.form = known && known->tag.from != Probes::From::kNone && known->tag.as == Probes::As::kForm;
 			probe.calls = stats.calls;
 			probe.main = stats.main;
