@@ -61,6 +61,8 @@ namespace Trace
 			std::uintptr_t stub = 0;    // its stub, once written
 			bool           unwound = false;  // its stub's RUNTIME_FUNCTIONs given to the system (RtlAddFunctionTable)
 			std::string    stacked;          // in on top of another module's hook: whose (empty: on the game's own code)
+			std::uintptr_t at = 0;           // the place patched
+			std::uintptr_t under = 0;        // stacked: where that hook leads
 		};
 		std::array<State, CAPACITY> states{};  // main thread; by probe number: the built-in table's, then the picked ones
 		// Each stub's ranges with unwind data: its save, and a wrap's frame (RtlAddFunctionTable keeps a pointer: they stay).
@@ -235,6 +237,122 @@ namespace Trace
 			}
 			modulesSeen = loaded.size();
 			modules.store(&next, std::memory_order_release);
+		}
+
+		// Whether a region's pages can be read, and whether they can be run.
+		bool Readable(const MEMORY_BASIC_INFORMATION& a_region)
+		{
+			constexpr DWORD READS = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+			return a_region.State == MEM_COMMIT && (a_region.Protect & READS) != 0 && (a_region.Protect & PAGE_GUARD) == 0;
+		}
+
+		bool Runnable(const MEMORY_BASIC_INFORMATION& a_region)
+		{
+			constexpr DWORD RUNS = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+			return a_region.State == MEM_COMMIT && (a_region.Protect & RUNS) != 0 && (a_region.Protect & PAGE_GUARD) == 0;
+		}
+
+		// The exe's sections, as far as their pages can be read.
+		std::vector<Section> ImageSections(const Decode::Image& a_image, const IMAGE_NT_HEADERS64* a_nt)
+		{
+			std::vector<Section> out;
+			for (const auto& s : std::span<const IMAGE_SECTION_HEADER>{ IMAGE_FIRST_SECTION(a_nt), a_nt->FileHeader.NumberOfSections }) {
+				const bool code = (s.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0;
+				const bool constant = !code && (s.Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA) != 0 && (s.Characteristics & IMAGE_SCN_MEM_WRITE) == 0;
+				const std::size_t size = s.Misc.VirtualSize != 0 ? s.Misc.VirtualSize : s.SizeOfRawData;
+				const auto        end = (std::min)(a_image.size, s.VirtualAddress + size);
+				bool              joined = false;  // the stretch before is this section's too, and ends here
+				for (std::size_t at = s.VirtualAddress; at < end;) {
+					MEMORY_BASIC_INFORMATION region{};
+					if (VirtualQuery(a_image.base + at, &region, sizeof(region)) != sizeof(region)) {
+						break;
+					}
+					const auto next = (std::min)(end, static_cast<std::size_t>(reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize - a_image.Address(0)));
+					if (!Readable(region)) {
+						joined = false;
+					} else if (joined) {
+						out.back().range.end = static_cast<std::uint32_t>(next);
+					} else {
+						out.push_back({ { static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(next) }, code, constant });
+						joined = true;
+					}
+					at = next;
+				}
+			}
+			return out;
+		}
+
+		// The exe's pointers that the loader fills, or the delayed imports' helper: they lead into other modules by design.
+		std::vector<Decode::Range> LoaderTables(const Decode::Image& a_image, const IMAGE_NT_HEADERS64* a_nt)
+		{
+			std::vector<Decode::Range> out;
+			const auto read = [&]<class T>(std::uint32_t a_rva, T& a_out) {
+				const auto bytes = a_image.Bytes(a_rva, sizeof(T));
+				if (bytes.empty()) {
+					return false;
+				}
+				std::memcpy(&a_out, bytes.data(), sizeof(T));
+				return true;
+			};
+			const auto pointers = [&](std::uint32_t a_rva) {  // up to the null that ends them
+				auto          end = a_rva;
+				std::uint64_t value = 0;
+				while (read(end, value) && value != 0) {
+					end += 8;
+				}
+				if (end > a_rva) {
+					out.push_back({ a_rva, end });
+				}
+			};
+			const auto& directories = a_nt->OptionalHeader.DataDirectory;
+			if (const auto& iat = directories[IMAGE_DIRECTORY_ENTRY_IAT]; iat.VirtualAddress != 0) {
+				out.push_back({ iat.VirtualAddress, iat.VirtualAddress + iat.Size });
+			}
+			if (std::uint32_t at = directories[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress; at != 0) {
+				for (IMAGE_IMPORT_DESCRIPTOR import{}; read(at, import) && import.FirstThunk != 0; at += sizeof(import)) {
+					pointers(import.FirstThunk);
+				}
+			}
+			if (std::uint32_t at = directories[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].VirtualAddress; at != 0) {
+				for (IMAGE_DELAYLOAD_DESCRIPTOR import{}; read(at, import) && import.ImportAddressTableRVA != 0; at += sizeof(import)) {
+					pointers(import.ImportAddressTableRVA);
+				}
+			}
+			if (const std::uint32_t config = directories[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG].VirtualAddress; config != 0) {
+				DWORD size = 0;  // the structure's own, which grew with the linkers
+				read(config, size);
+				for (const auto offset : { offsetof(IMAGE_LOAD_CONFIG_DIRECTORY64, GuardCFCheckFunctionPointer), offsetof(IMAGE_LOAD_CONFIG_DIRECTORY64, GuardCFDispatchFunctionPointer) }) {
+					std::uint64_t at = 0;
+					if (offset + sizeof(at) <= size && read(config + static_cast<std::uint32_t>(offset), at) && at >= a_image.Address(0) && at - a_image.Address(0) < a_image.size) {
+						const auto rva = static_cast<std::uint32_t>(at - a_image.Address(0));
+						out.push_back({ rva, rva + 8 });
+					}
+				}
+			}
+			return out;
+		}
+
+		// The process's executable memory outside the exe: every DLL's code, trampolines, stubs.
+		std::vector<CodeRange> CodeOutside(const Decode::Image& a_image)
+		{
+			std::vector<CodeRange>   out;
+			MEMORY_BASIC_INFORMATION region{};
+			for (std::uintptr_t at = 0; VirtualQuery(reinterpret_cast<const void*>(at), &region, sizeof(region)) == sizeof(region);) {
+				const auto begin = reinterpret_cast<std::uintptr_t>(region.BaseAddress);
+				const auto end = begin + region.RegionSize;
+				if (Runnable(region) && (begin < a_image.Address(0) || begin - a_image.Address(0) >= a_image.size)) {
+					if (!out.empty() && out.back().end == begin) {
+						out.back().end = end;
+					} else {
+						out.push_back({ begin, end });
+					}
+				}
+				if (end <= at) {
+					break;
+				}
+				at = end;
+			}
+			return out;
 		}
 
 		// Whose hook a jump or a call or a slot of the game's goes to: the module its code is in, after a trampoline or two.
@@ -610,6 +728,8 @@ namespace Trace
 			a_patch.at = site.at;
 			a_patch.guard = site.guard;
 			state.stacked = site.stacked;
+			state.at = site.at;
+			state.under = site.stacked.empty() ? 0 : site.next;
 			if (kind == Kind::kSlot) {
 				std::memcpy(a_patch.bytes.data(), &state.stub, sizeof(state.stub));
 				a_patch.size = sizeof(state.stub);
@@ -958,6 +1078,26 @@ namespace Trace
 			std::optional<std::vector<std::size_t>> ProbeList(std::string_view a_text, bool a_pick, std::string& a_error) override
 			{
 				return Trace::ProbeList(a_text, a_pick, a_error);
+			}
+
+			GameMemory GetGameMemory() override
+			{
+				const auto& image = GameImage();
+				const auto  nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image.base + reinterpret_cast<const IMAGE_DOS_HEADER*>(image.base)->e_lfanew);
+				GameMemory  out;
+				out.image = image;
+				out.sections = ImageSections(image, nt);
+				out.loaderTables = LoaderTables(image, nt);
+				out.code = CodeOutside(image);
+				out.read = ReadMemory;
+				out.stubs = { memory, memory != 0 ? memory + MEMORY : 0 };
+				out.self = reinterpret_cast<std::uintptr_t>(&Record);
+				for (const auto& state : states) {
+					if (state.in && state.at != 0) {
+						out.placed.push_back({ state.at, state.under });
+					}
+				}
+				return out;
 			}
 		};
 		CoreForPieces core;

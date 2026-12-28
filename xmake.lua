@@ -89,13 +89,14 @@ target("Zydis")
 target_end()
 
 -- the trace core's game-free half that needs a decoder (src/trace/Decode.cpp): what a probe picked by ID may move, and
--- whose hook a probe stacks on. Built on every platform for the unit tests.
+-- whose hook a probe stacks on; and the scan for what other DLLs changed (Hooks.cpp). Built on every platform for the
+-- unit tests. The game's folder is there for its probe table's header alone.
 target("TraceDecode")
     set_kind("static")
     add_deps("Zydis")
     analyze()
-    add_files("src/trace/Decode.cpp")
-    add_includedirs("src", { public = true })
+    add_files("src/trace/Decode.cpp", "src/trace/Hooks.cpp")
+    add_includedirs("src", "src/" .. GAME, { public = true })
 target_end()
 
 if is_plat("windows") then
@@ -105,7 +106,7 @@ target("TraceCore")
     set_kind("static")
     add_deps(SKYRIM and "commonlibsse-ng" or "commonlibf4", "TraceDecode")
     analyze()
-    add_files("src/trace/*.cpp|Decode.cpp", "src/" .. GAME .. "/Game.cpp")
+    add_files("src/trace/*.cpp|Decode.cpp|Hooks.cpp", "src/" .. GAME .. "/Game.cpp")
     add_headerfiles("src/trace/**.h", "src/" .. GAME .. "/game/**.h")
     add_includedirs("src", "src/" .. GAME, { public = true })  -- its headers as trace/X.h, the game's own as game/X.h
 target_end()
