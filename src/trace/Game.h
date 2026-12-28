@@ -15,6 +15,10 @@ namespace Trace::Game
 	// A form's ID, read from the TESForm* a_form. It may fault on a stale pointer: the caller guards it.
 	std::uint32_t FormId(std::uint64_t a_form);
 
+	// The text of the script string a native function was given (a BSFixedString const*), ended by a 0. It may fault on a
+	// stale pointer: the caller guards it.
+	const char* ScriptText(std::uint64_t a_string);
+
 	// The Address Library's offset for an ID, exactly, or nothing for an ID it lacks (CommonLib's own lookup ends the game
 	// for one): what a picked ID is looked up with.
 	std::optional<std::uint32_t> OffsetOf(std::uint32_t a_id);

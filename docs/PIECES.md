@@ -37,6 +37,8 @@ are built to.
 | Form names | `names` | `FormNames`, `Game.h`, `src/<game>/Game.cpp` | the name and kind behind a form ID |
 | Hooks | `hooks` | `Hooks` | the functions, calls and vtable slots that now lead into another DLL, by DLL |
 | Report | `report` | `Report` | a recording as a page and as JSON, alone or beside an earlier one |
+| Timeline | `timeline` | `Timeline` | the recording as a file ui.perfetto.dev draws, a track for each thread |
+| Papyrus marks | none | `PapyrusMarks`, the probe `papyrus_mark` | a script's own named marks among the rows (Fallout 4) |
 
 ### Timing
 

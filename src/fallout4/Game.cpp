@@ -1,6 +1,7 @@
 #include "trace/Game.h"
 
 #include <F4SE/Impl/PCH.h>
+#include <RE/B/BSFixedString.h>
 #include <RE/B/BSGraphics.h>
 #include <RE/T/TESForm.h>
 
@@ -51,6 +52,7 @@ namespace Trace
 			REL::ID{ 2228984 },  // +C3A010 Pump_C3A010
 			REL::ID{ 2228998 },  // +C3B030 Pump_C3B030
 			REL::ID{ 2229119 },  // +C42470 Pump_C42470
+			REL::ID{ 2252351 },  // +111CFB0 Papyrus's Debug.Trace: papyrus_mark
 		};
 
 		// The number an ID has in 1.11, the last of the ones it holds (one a game version). Its own id() asks which version is
@@ -83,6 +85,8 @@ namespace Trace
 		}
 
 		std::uint32_t FormId(std::uint64_t a_form) { return reinterpret_cast<const RE::TESForm*>(a_form)->GetFormID(); }
+
+		const char* ScriptText(std::uint64_t a_string) { return reinterpret_cast<const RE::BSFixedString*>(a_string)->c_str(); }
 
 		// REL::ID's own lookup gives a neighbour's offset for an ID it lacks with a version-0 file, so this one is sorted
 		// from Offset2ID.
