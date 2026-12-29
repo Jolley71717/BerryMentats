@@ -18,7 +18,7 @@ body:
     attributes:
       label: Plugin version
       description: The plugin's version (its DLL's file properties, or the release you installed).
-      placeholder: "0.2.0"
+      placeholder: "0.3.0"
     validations:
       required: true
   - type: input

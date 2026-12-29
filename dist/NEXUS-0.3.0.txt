@@ -1,0 +1,8 @@
+New: bm time shows how long calls take and which were the slowest.
+New: bm threads and bm callers show which threads ran a function and where the calls came from.
+New: bm hooks lists the parts of the game's code that other plugins have changed.
+New: bm ran lists the functions that ran while you did one thing.
+New: bm report saves your recording as a page you can read in your browser. bm timeline saves it as a timeline.
+New: bm names tells you what a form ID is.
+New: your own scripts can put a named mark in the recording.
+The CSV has two new columns at the end, for the time and the caller.

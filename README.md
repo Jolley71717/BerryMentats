@@ -10,9 +10,8 @@ what the engine actually runs rather than infer it from a decompile.
 
 It is a developer's tool. Download it from the releases here or from Nexus Mods, or build it from source
 (CONTRIBUTING.md). Version 0.1.0 was tested in Fallout 4 1.11.240 as a plugin of its own, next to other plugins' hooks.
-Version 0.2.0 will be the first with the Skyrim build: once it is out, each release has a zip for each game, and the
-Skyrim one gets a Nexus page of its own, "Berry Mentats - Skyrim". The Skyrim build has passed its checks in Skyrim
-1.7.104 (docs/SKYRIM-TO-TRY.md lists them).
+Since 0.2.0 each release has a zip for each game, and the Skyrim one has a Nexus page of its own, "Berry Mentats -
+Skyrim". The Skyrim build has passed its checks in Skyrim 1.7.104 (docs/SKYRIM-TO-TRY.md lists them).
 
 A fan-made tool, not affiliated with or endorsed by Bethesda.
 
@@ -71,12 +70,13 @@ test plan asserts, the marks and how the plugin is built.
 
 ## What ran, and what changed
 
-Added after 0.2.0, in both games (docs/ENGINE-TRACE.md has each):
+New in 0.3.0, in both games (docs/ENGINE-TRACE.md has each):
 
 - **Coverage**: `enginetrace ran` lists every function of the game that ran while you did one thing.
 - **Hooks**: `enginetrace hooks` lists the game's code that other DLLs have changed, by DLL.
 - **Timeline**: `enginetrace timeline` writes the recording as a file for Perfetto or Chrome's trace viewer.
 - **Crash recorder**: after a crash, `<plugin>-crash.txt` beside the log has the last recorded calls before it.
+  Seen at work in Skyrim, not yet in Fallout 4.
 - **Marks from Papyrus scripts**: `Debug.Trace("BM: my name")` in a script leaves a named row, while `papyrus_mark` is on.
 
 ## Known issues

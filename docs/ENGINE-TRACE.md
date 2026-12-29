@@ -717,6 +717,9 @@ address where no listed module is.
   over from a call that had returned, and the same goes for its place in the list.
 - A DLL loaded since the modules were last listed (at load, at the first frame, at `enginetrace on`, every 10 seconds of
   recording, and at a dump) shows as `?` in the calls and is left out of the stack.
+- The file is made when the game starts, so that nothing has to be opened in a crashing game. It is empty until
+  the first fault, and keeps an earlier game's text until this game has one. Text in it after a clean quit doesn't mean
+  a crash: look at its time.
 - The first 8 faults of a game keep their part of the file. After them each new one is written over the last, so the file
   stays small and the newest is always in it. The first fault of the next game replaces the file's text.
 - A fault that is caught is in it as a crash is: the last part of the file is the one to read after a crash. A crash at an

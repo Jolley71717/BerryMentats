@@ -24,6 +24,9 @@ Seen in 1.7.104, beside SkyrimCoop and RaceMenu:
    the character's name. With `bm names on`, a dump's last column has names for the rows whose tag is a form ID.
 9. **A script's mark.** With `papyrus_mark` on, a script that runs `Debug.Trace("BM: my name")` leaves a row named
    `BM: my name` in the CSV. The game's own Papyrus log can stay off.
+10. **A crash.** Record a few jumps, `bm dump`, then crash the game on purpose (SkyrimCoop has a test command for it).
+    `BerryMentats-crash.txt` ends with the calls the dump's last rows show, SkyrimCoop still writes its own crash report,
+    and SKSE its minidump.
 
 ## Does the face paint step run for a friend's head?
 
