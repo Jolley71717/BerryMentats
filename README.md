@@ -76,7 +76,7 @@ New in 0.3.0, in both games (docs/ENGINE-TRACE.md has each):
 - **Hooks**: `enginetrace hooks` lists the game's code that other DLLs have changed, by DLL.
 - **Timeline**: `enginetrace timeline` writes the recording as a file for Perfetto or Chrome's trace viewer.
 - **Crash recorder**: after a crash, `<plugin>-crash.txt` beside the log has the last recorded calls before it.
-  Not yet seen at work in a game: only the unit tests have tried it.
+  Seen at work in Skyrim, not yet in Fallout 4.
 - **Marks from Papyrus scripts**: `Debug.Trace("BM: my name")` in a script leaves a named row, while `papyrus_mark` is on.
 
 ## Known issues
