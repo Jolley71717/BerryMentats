@@ -109,5 +109,11 @@ namespace Trace::Probes
 		Entry("Player_GetUp", 40487, 0x749990, { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x20 }, RCX_FORM, NONE, true, true, "the player gets up"),
 		Entry("Actor_SetSitState", 38395, 0x6C2CC0, { 0x81, 0x61, 0x08, 0xFF, 0x3F, 0xFC, 0xFF }, RCX_PTR, RDX_INT, false, true, "an actor's sit and sleep state set (tag: its state; extra: the state)"),
 		Entry("Player_SetSitState", 40735, 0x75E4A0, { 0x48, 0x83, 0xEC, 0x28, 0x81, 0x61, 0x08, 0xFF, 0x3F, 0xFC, 0xFF }, RCX_PTR, RDX_INT, false, true, "the player's sit and sleep state set (tag: its state; extra: the state)"),
+		// A script's own mark (trace/PapyrusMarks.h). +A1FA00 (ID 55391) is the native +A1FBF0 (ID 55394) makes as "Debug"'s
+		// "Trace", (VM, stack id, self, text, severity) with the text a BSFixedString const& in r9, called by +A22050 (ID 55424)
+		// for a script. The probe's bytes come before its test of bEnableTrace:Papyrus (+20BCBC8, ID 383766, at +0xD), so a
+		// mark is seen with the game's Papyrus log off. Scripts may call it from any of the VM's threads (+14B2260, ID 104789).
+		// TraceStack is the next function, +A1FAA0 (ID 55392): not a mark.
+		Entry("papyrus_mark", 55391, 0xA1FA00, { 0x48, 0x89, 0x5C, 0x24, 0x08 }, NONE, NONE, false, true, "a script's Debug.Trace(\"BM: name\") (tag: the name's number)"),
 	};
 }

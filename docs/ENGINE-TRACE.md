@@ -475,7 +475,7 @@ enginetrace names 19FD9
 - The player character is always "the player": the name typed for it is private. A co-op mod that writes a
   friend's name into an NPC's own record would show it, so look before sharing a dump from a co-op game. F4Multiplayer
   doesn't.
-- Fallout 4 only so far. In Skyrim nothing is known of a form yet, and the column stays empty.
+- In Skyrim a cell's editor ID is left out, and so is a placed reference's: the game's functions for them do more than read.
 
 ## Every function that ran
 
@@ -586,30 +586,28 @@ A mark is recorded only while recording is on and only if `enginetrace on` named
 
 ### Marks from a script
 
-In Fallout 4 a Papyrus script puts a named mark among the rows with the game's own `Debug.Trace`. It needs no file of
+A Papyrus script puts a named mark among the rows with the game's own `Debug.Trace`. It needs no file of
 the plugin's to compile or to run, and does nothing when the plugin isn't there:
 
 ```
 Debug.Trace("BM: my quest starts")
 ```
 
-The text must begin with `BM:`. The probe is `papyrus_mark` (Papyrus's native `Debug.Trace`, +111CFB0, ID 2252351), in
-`all` like any other, or named: `enginetrace on papyrus_mark,TESQuest_SetStage`. Only marks leave rows and counts, not
+The text must begin with `BM:`. The probe is `papyrus_mark` (Papyrus's native `Debug.Trace`: +111CFB0, ID 2252351, in Fallout 4; +A1FA00, ID 55391, in Skyrim), in
+`all` like any other, or named: `enginetrace on papyrus_mark`. Only marks leave rows and counts, not
 the other traces. The CSV's probe column and the timeline show the text (`BM: my quest starts`; in the CSV a comma
 becomes `;` and a double quote `'`), the row's `tag` is the name's number, and the dump has a line for each name:
 `EngineTrace: papyrus_mark rows=2 BM: my quest starts`.
 
 - The game's Papyrus log may be off, as it is by default. The function tests `bEnableTrace` itself, after the place the
   probe is in. With the log on, the line is in it as well.
-- The script must keep the call. The game's `Debug` script is marked `DebugOnly`, so a script compiled with the
+- The script must keep the call. Fallout 4's `Debug` script is marked `DebugOnly`, so a script compiled with the
   compiler's release option (`-r`) has no `Debug.Trace` in it, and no mark.
 - The row is made as the function is called, on the thread that runs the script. The game lets `Debug.Trace` run from its
   script tasklets, so that may be any thread, and it may be another one next time.
 - A name is cut to 48 bytes, without control characters. The first 1024 different names are kept until the game quits,
   and later ones all show as `BM: (no room: over 1024 names)`. So keep numbers that change out of the name.
 - The game keeps one spelling of texts that differ only in case, so a mark can show in the case another script used.
-
-Skyrim's table has no such probe yet.
 
 ## The timeline
 
@@ -728,7 +726,7 @@ address where no listed module is.
 
 - The log and the CSV are in `Documents\My Games\Skyrim Special Edition\SKSE`, the ini beside the DLL in
   `Data\SKSE\Plugins`. The ini's probes go in at the first frame after SKSE's `kDataLoaded`.
-- The table has 34 probes, each read in 1.7.104's own code (`src/skyrim/game/ProbeTable.h` has the evidence): `Main_Update` +658870 (counted, not ordered), `Actor_DoReset3D` +739A40, `AIProcess_Update3DModel` +6F6720,
+- The table has 35 probes, each read in 1.7.104's own code (`src/skyrim/game/ProbeTable.h` has the evidence): `Main_Update` +658870 (counted, not ordered), `Actor_DoReset3D` +739A40, `AIProcess_Update3DModel` +6F6720,
   and an NPC's head, step by step: `NPC_LoadHead` +3C3B70, `NPC_LoadHeadFile` +3C2EC0, `Head_Build` +3E7D10,
   `Head_PrepareParts` +433050 and `Head_PreparePart` +433120 (the face paint step, once for each head part).
 - And how a player swims, jumps and lands, mounts, and sits: `Actor_Update` +67A7E0, `Actor_UpdateMovement`
@@ -744,11 +742,11 @@ address where no listed module is.
 - The head probes are tagged with the NPC's form ID (its actor base: the player's is 7), not the actor's, so
   `enginetrace only` leaves them alone. A head loaded by `NPC_LoadHeadFile` is a ready-made one from a file and never
   reaches the paint step; one built by `Head_Build` does when its `extra` is 1.
-- No wrap probe, and no marks: other plugins' messages are listened to, but no mark number is in the table. So `between`
+- `papyrus_mark` +A1FA00 is a script's own mark ("Marks from a script", above).
+- No wrap probe, and no marks from other plugins: their messages are listened to, but no mark number is in the table. So `between`
   has no spans to judge. Examples elsewhere on this page that use them are Fallout 4's.
 - 90,561 of 1.7.104's 93,770 functions plan when picked by ID; nearly all the rest have a branch among their first bytes.
   The shipped names are the 1007 functions CommonLibSSE-NG calls by ID.
-- No marks from a script: the place of Skyrim's native `Debug.Trace` has not been read, so the table has no `papyrus_mark`.
 - The frame call: Main::Update +658870 (ID 36564) runs once a frame on the main thread, and at +659311 (+0xAA1) calls
   +90A2D0 (ID 442673), which runs the console's queued lines. That call goes through the plugin.
 - The console command takes the place of `GameComment` (or `BetaComment`), as in Fallout 4: their execute functions,

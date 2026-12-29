@@ -35,10 +35,10 @@ and the CSV work as below, with these differences:
 - Its zip is `BerryMentats-Skyrim-X.Y.Z.zip` (from 0.2.0 on); `BerryMentats-X.Y.Z.zip` is Fallout 4's.
 - The DLL goes in `Data\SKSE\Plugins`, the ini and the names file beside it. The log and the CSV are in
   `Documents\My Games\Skyrim Special Edition\SKSE`.
-- It has a table of its own, 34 probes: `Main_Update`, `Actor_DoReset3D`, `AIProcess_Update3DModel`, the steps that
+- It has a table of its own, 35 probes: `Main_Update`, `Actor_DoReset3D`, `AIProcess_Update3DModel`, the steps that
   make an NPC's head down to the face paint step (`NPC_LoadHead` to `Head_PreparePart`), and how a player swims, jumps
-  and lands, mounts and sits (docs/ENGINE-TRACE.md lists them). Any other function goes by its Address Library ID, or by one of the 1007 names CommonLibSSE-NG gives.
-- The table has no wrap probe and no marks, so `between` has no spans to judge there yet.
+  and lands, mounts and sits, and a script's own marks (docs/ENGINE-TRACE.md lists them). Any other function goes by its Address Library ID, or by one of the 1007 names CommonLibSSE-NG gives.
+- The table has no wrap probe and no marks from other plugins, so `between` has no spans to judge there yet.
 
 ## Using it
 
@@ -69,6 +69,16 @@ Other plugins can mark points in their own code in the same record with an F4SE 
 teardowns today). docs/ENGINE-TRACE.md has the probes, how a probe runs and why it is safe, every verb, the verdicts a
 test plan asserts, the marks and how the plugin is built.
 
+## What ran, and what changed
+
+Added after 0.2.0, in both games (docs/ENGINE-TRACE.md has each):
+
+- **Coverage**: `enginetrace ran` lists every function of the game that ran while you did one thing.
+- **Hooks**: `enginetrace hooks` lists the game's code that other DLLs have changed, by DLL.
+- **Timeline**: `enginetrace timeline` writes the recording as a file for Perfetto or Chrome's trace viewer.
+- **Crash recorder**: after a crash, `<plugin>-crash.txt` beside the log has the last recorded calls before it.
+- **Marks from Papyrus scripts**: `Debug.Trace("BM: my name")` in a script leaves a named row, while `papyrus_mark` is on.
+
 ## Known issues
 
 - A leaf function (one with no unwind data in the exe, such as `JobList_Wait`'s) can't be picked by ID: the exe gives
@@ -87,13 +97,8 @@ test plan asserts, the marks and how the plugin is built.
 
 ## Roadmap
 
-Ideas for after the first version, not promises:
+Ideas, not promises:
 
-- "What ran while I did that": one-shot coverage of every function in the game's .pdata.
-- "What does mod X touch": the game's code in memory compared with the exe on disk.
-- A timeline export for Chrome's trace viewer and Perfetto.
-- A crash flight recorder: the last calls before a crash, in the log.
-- Marks from Papyrus scripts.
 - Class-wide probes from RTTI: every override of a virtual function at once.
 
 ## Building and contributing

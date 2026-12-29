@@ -29,7 +29,7 @@ namespace Trace::PapyrusMarks
 	inline constexpr std::size_t      READ = 256;      // bytes of the script's text looked at
 	inline constexpr std::size_t      NAMES = 1024;    // names kept until the game quits, first come
 
-	// The probe's number, or COUNT in a game whose table has none (Skyrim's, today).
+	// The probe's number, or COUNT in a game whose table has none.
 	inline constexpr std::size_t PROBE = Probes::Find("papyrus_mark");
 
 	// COUNT is also the first picked probe's number, so a table without the probe has to answer no here.

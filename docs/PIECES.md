@@ -39,7 +39,7 @@ are built to.
 | Coverage | `ran` | `Coverage`, `Marks.h` | every function of the game that ran during an action, in order, as a CSV |
 | Report | `report` | `Report` | a recording as a page and as JSON, alone or beside an earlier one |
 | Timeline | `timeline` | `Timeline` | the recording as a file ui.perfetto.dev draws, a track for each thread |
-| Papyrus marks | none | `PapyrusMarks`, the probe `papyrus_mark` | a script's own named marks among the rows (Fallout 4) |
+| Papyrus marks | none | `PapyrusMarks`, the probe `papyrus_mark` | a script's own named marks among the rows |
 
 ### Timing
 

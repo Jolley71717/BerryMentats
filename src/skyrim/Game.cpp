@@ -6,8 +6,13 @@
 
 #include <REL/Offset2ID.h>
 
+#include "game/FormText.h"
+
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -56,6 +61,7 @@ namespace Trace
 			REL::ID{ 40487 },  // +749990 PlayerCharacter_GetUp
 			REL::ID{ 38395 },  // +6C2CC0 ActorState::SetSitSleepState
 			REL::ID{ 40735 },  // +75E4A0 PlayerCharacter's SetSitSleepState
+			REL::ID{ 55391 },  // +A1FA00 the native of Papyrus's Debug.Trace
 		};
 
 		consteval bool AddressesMatch()
@@ -73,6 +79,45 @@ namespace Trace
 			return next == ADDRESSES.size();
 		}
 		static_assert(AddressesMatch(), "EngineTrace: ADDRESSES and Probes::PROBES name different IDs");
+
+		// What is copied from a form while its map is locked. Plain bytes: __try takes no C++ object that needs unwinding.
+		struct FormCopy
+		{
+			char          kind[8]{};
+			char          editorId[256]{};
+			char          name[256]{};
+			char          file[260]{};
+			std::uint32_t base = 0;
+		};
+
+		// False when the form could not be read. Describe has the lock, and says where each of these is from.
+		bool CopyForm(const RE::TESForm* a_form, FormCopy& a_out)
+		{
+			__try {
+				const auto type = static_cast<std::size_t>(a_form->GetFormType());
+				const auto kinds = RE::FORM_ENUM_STRING::GetFormEnumString();
+				if (type < kinds.size()) {
+					Game::CopyText(kinds[type].formString, a_out.kind);
+				}
+				if (const auto file = a_form->GetFile(0)) {
+					Game::CopyText(file->fileName, a_out.file);
+				}
+				if (const auto reference = a_form->As<RE::TESObjectREFR>()) {
+					const auto base = reference->data.objectReference;
+					a_out.base = base ? base->GetFormID() : 0;
+					return true;
+				}
+				if (a_form->GetFormType() != RE::FormType::Cell) {
+					Game::CopyText(a_form->GetFormEditorID(), a_out.editorId);
+				}
+				if (const auto named = a_form->As<RE::TESFullName>()) {
+					Game::CopyText(Game::PastTextId(named->fullName.data()), a_out.name);
+				}
+				return true;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return false;
+			}
+		}
 	}
 
 	namespace Game
@@ -126,8 +171,37 @@ namespace Trace
 			return lowest;
 		}
 
-		// Not written for Skyrim yet: no form is known, so names stay empty and `enginetrace names <formid>` says so. What each
-		// field is to hold is in trace/Game.h, and src/fallout4/Game.cpp has the other game's.
-		std::optional<FormInfo> Describe(std::uint32_t) { return std::nullopt; }
+		// Where each is from (1.7.104), and why asking is safe on any thread, for a form that is going away too:
+		// - the form: the map of all forms, as the game's own lookup +1E5860 (ID 14617) has it, under the same lock (+21A3C98,
+		//   ID 400517), which is held here until everything is copied. TESForm's destructor (+1E7910, ID 14703) takes the form
+		//   out of the map under that lock's write side (+1E5D60, ID 14627) before its memory is freed, so a form found here
+		//   keeps its memory. Its own class may be destroyed by then and its strings with it: hence the __try. A fault there is
+		//   answered as no form.
+		// - the kind: the table of record types, +2078210 (ID 359120), 138 of them.
+		// - the name: the string TESFullName keeps, less the mark +20D100 (ID 15452) steps over. The virtual that returns it
+		//   (slot 5, +146720, ID 10880) isn't called, for a form half destroyed may have no such function left. So a topic
+		//   without a name stays without one (+3EE420, ID 25529, gives its type's). Not GetDisplayFullName: it is a
+		//   reference's display name, not the form's own.
+		// - the editor ID: TESForm's slot 0x32. +146710 (ID 10879), an empty string, for most; every other one returns a string
+		//   the form keeps, but two, which aren't asked: a reference's (+2F0670, ID 19778) writes a global with no lock,
+		//   and a cell's (+2BB060, ID 18901) takes the lock of its extra data (+17E840), a second lock inside this one.
+		// - the file: the first of the files that have the form.
+		// No other lock of the game's is taken and nothing of it is written. Our strings are made after the lock is let go.
+		std::optional<FormInfo> Describe(std::uint32_t a_formId)
+		{
+			FormCopy copy;
+			{
+				const auto& [map, lock] = RE::TESForm::GetAllForms();
+				const RE::BSReadLockGuard guard{ lock };
+				if (!map) {
+					return std::nullopt;
+				}
+				const auto at = map->find(a_formId);
+				if (at == map->end() || !at->second || !CopyForm(at->second, copy)) {
+					return std::nullopt;
+				}
+			}
+			return FormInfo{ .kind = copy.kind, .editorId = copy.editorId, .name = copy.name, .file = copy.file, .base = copy.base };
+		}
 	}
 }
