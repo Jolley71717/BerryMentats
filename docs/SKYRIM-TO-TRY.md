@@ -18,13 +18,10 @@ own table: Fallout 4 has no `Main_Update`). Run them again after a change to the
 7. **Another plugin's hook.** With a plugin that hooks one of the table's places, its probe says `stacked on` and
    both run (RaceMenu hooks `Head_PreparePart`'s place).
 
-Seen in one game of 1.7.104, beside SkyrimCoop and RaceMenu:
+Seen in 1.7.104, beside SkyrimCoop and RaceMenu:
 
 8. **A form's name.** `bm names 13BBF` answers `NPC_ Nazeem from Skyrim.esm`, and `bm names 14` says "the player" and not
    the character's name. With `bm names on`, a dump's last column has names for the rows whose tag is a form ID.
-
-Not yet seen in the game:
-
 9. **A script's mark.** With `papyrus_mark` on, a script that runs `Debug.Trace("BM: my name")` leaves a row named
    `BM: my name` in the CSV. The game's own Papyrus log can stay off.
 
